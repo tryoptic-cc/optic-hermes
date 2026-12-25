@@ -83,7 +83,7 @@ Not a background check service, not legal advice, and it never predicts visa out
 ## Install
 
 ```bash
-hermes plugins install https://github.com/axdd333/optic-hermes
+hermes plugins install https://github.com/tryoptic-cc/optic-hermes
 hermes plugins enable optic
 hermes optic setup                             # optional: on-device first impressions (~4 GB download, one time)
 ```
