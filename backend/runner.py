@@ -956,7 +956,7 @@ def simulate_what_if(body: Dict[str, Any]) -> Dict[str, Any]:
                 connectable=sim_readout.get("connectable") or [],
                 region=region,
             )
-            res = steer.audience_reads(sheet, [lens], timeout=60.0)
+            res = steer.audience_reads(sheet, [lens])  # room to load: a model stopped mid-load starts cold every time
             if res.get("ok"):
                 sim_audience_read = (res.get("reads") or {}).get(lens)
         except Exception:
