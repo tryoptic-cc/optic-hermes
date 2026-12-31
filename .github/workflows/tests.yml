@@ -14,24 +14,19 @@ concurrency:
 
 jobs:
   tests:
-    name: ${{ matrix.os }}, Python ${{ matrix.python }}, Hermes ${{ matrix.hermes }}
+    name: ${{ matrix.os }}, Hermes ${{ matrix.hermes }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25  # tests/test_real_hermes.py starts Hermes several times
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
-        python: ["3.11", "3.14"]  # oldest and newest Python that Hermes runs on
-        include:  # oldest Hermes that Optic works with (requires_hermes in plugin.yaml), and the newest release
-          - python: "3.11"
-            hermes: "1.1.0"
-          - python: "3.14"
-            hermes: "1.1.2"
+        hermes: ["1.1.0", "1.1.2"]  # the oldest that Optic works with (requires_hermes in plugin.yaml), and the newest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.14"  # the only one these Hermes versions support
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: git clone --quiet --depth 1 --branch v${{ matrix.hermes }} https://github.com/NousResearch/hermes-agent ../hermes-agent  # Hermes only installs from its source
