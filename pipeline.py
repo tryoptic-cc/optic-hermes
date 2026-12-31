@@ -84,8 +84,8 @@ def no_network() -> Iterator[None]:
 class PurgeReceipt:
     run_id: str
     purged_at: str
-    files_overwritten: int
-    bytes_overwritten: int
+    files_removed: int
+    bytes_removed: int
     buffers_cleared: int
     chars_cleared: int
     dir_removed: bool
@@ -110,8 +110,8 @@ class PurgeReceipt:
         return {
             "runId": self.run_id,
             "purgedAt": self.purged_at,
-            "filesOverwritten": self.files_overwritten,
-            "bytesOverwritten": self.bytes_overwritten,
+            "filesRemoved": self.files_removed,
+            "bytesRemoved": self.bytes_removed,
             "buffersCleared": self.buffers_cleared,
             "charsCleared": self.chars_cleared,
             "workDirRemoved": self.dir_removed,
@@ -134,7 +134,7 @@ class PurgeReceipt:
 
 def _sign(r: PurgeReceipt) -> str:
     msg = (
-        f"{r.run_id}|{r.purged_at}|{r.files_overwritten}|{r.bytes_overwritten}|"
+        f"{r.run_id}|{r.purged_at}|{r.files_removed}|{r.bytes_removed}|"
         f"{r.buffers_cleared}|{r.chars_cleared}|{r.dir_removed}|"
         f"{r.handles_preserved}|{r.websites_preserved}|{r.links_preserved}|"
         f"{int(r.key_destroyed)}|{int(r.plaintext_on_disk)}|{r.storage}|{r.cipher}|"
@@ -257,7 +257,7 @@ def purge_local_workspace(local: LocalResult) -> PurgeReceipt:
     receipt.token = _sign(receipt)
     local.trace.append({"step": len(local.trace) + 1, "code": "PURGE", "status": "ok",
                         "detail": (
-                            f"Destroyed the one-time key and removed {receipt.files_overwritten} encrypted working file(s), "
+                            f"Destroyed the one-time key and removed {receipt.files_removed} encrypted working file(s), "
                             f"cleared {receipt.buffers_cleared} in-memory document(s); "
                             f"preserved {receipt.handles_preserved} public handle(s), "
                             f"{receipt.websites_preserved} website(s), {receipt.links_preserved} link(s)"

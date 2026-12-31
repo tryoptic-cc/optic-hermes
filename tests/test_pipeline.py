@@ -156,13 +156,13 @@ def test_routine_inference_finds_quiet_hours():
 
 
 
-def test_purge_overwrites_and_deletes_files():
+def test_purge_deletes_working_files():
     pl = mod("pipeline")
     ws = pl.LocalWorkspace("run_test")
     p = ws.tmp_file("raw.txt", b"secret resume text")
     ws.stash("resume", "hello")
     r = ws.purge()
-    assert r.files_overwritten == 1 and not p.exists() and r.verified and r.chars_cleared == 5
+    assert r.files_removed == 1 and not p.exists() and r.verified and r.chars_cleared == 5
 
 
 GH = "https://api.github.com/users/janedoe"

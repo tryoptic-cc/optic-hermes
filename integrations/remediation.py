@@ -1,9 +1,9 @@
 """Remediation links for the readout. Optic does not delete anything.
 
 * JustDeleteMe (MIT) — deletion URLs for accounts the user already confirmed.
-* Big Ass Data Broker Opt-Out List (CC BY-NC-SA) — shown on the privacy lens.
-  The list is non-commercial; it lives under third_party/copyleft and the
-  readout only points at the public opt-out pages.
+* Data brokers — Optic's own short list, shown on the privacy lens. Each link is
+  the broker's own page, checked against the page itself or against what the
+  broker filed in California's public registry.
 * git-filter-repo — guidance only, and only when a credential was found.
   The tool is GPL-2.0 and is not bundled. Optic never rewrites git history.
 """
@@ -11,13 +11,35 @@
 from __future__ import annotations
 
 import json
-import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List
 
 _JDM = Path(__file__).resolve().parent.parent / "third_party" / "jdm" / "sites.json"
-_BROKERS = Path(__file__).resolve().parent.parent / "third_party" / "copyleft" / "badbool" / "README.md"
+
+# Checked 2026-12-31. "Opened" means the page was read; "filed" means it is the privacy page the broker
+# registered with California (https://cppa.ca.gov/data_broker_registry), for sites that turn scripts away.
+_BROKERS = (
+    ("Spokeo", "https://www.spokeo.com/optout"),  # opened
+    ("Whitepages", "https://www.whitepages.com/suppression-requests"),  # opened
+    ("BeenVerified", "https://www.beenverified.com/svc/optout/search/comprehensive_optouts"),  # filed
+    ("Intelius", "https://www.intelius.com/privacy-center"),  # filed, and linked from its home page
+    ("TruthFinder", "https://www.truthfinder.com/privacy-center/"),  # filed
+    ("Instant Checkmate", "https://www.instantcheckmate.com/privacy-center"),  # filed
+    ("TruePeopleSearch", "https://www.truepeoplesearch.com/privacy"),  # filed
+    ("FastPeopleSearch", "https://www.fastpeoplesearch.com/privacy"),  # filed
+    ("PeopleFinders", "https://www.peoplefinders.com/about/privacy"),  # filed
+    ("Acxiom", "https://www.acxiom.com/optout/"),  # opened
+    ("LexisNexis", "https://optout.lexisnexis.com/"),  # opened
+    ("Epsilon", "https://legal.epsilon.com/dsr/"),  # opened and filed
+)
+
+# One request to every broker registered with the state. California residents only.
+_STATE_REQUEST = {
+    "name": "California's DROP tool",
+    "url": "https://privacy.ca.gov/drop/",
+    "who": "California residents: one request reaches every registered data broker.",
+}
 
 _NAMES = {
     "github": ("GitHub",),
@@ -76,37 +98,8 @@ def deletion_links(accounts: List[Dict[str, Any]], limit: int = 6) -> List[Dict[
     return [row for row in out if row["url"]]
 
 
-def broker_opt_outs(limit: int = 8) -> List[Dict[str, str]]:
-    try:
-        text = _BROKERS.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    sections: List[Dict[str, Any]] = []
-    current: Dict[str, Any] | None = None
-    for line in text.splitlines():
-        if line.startswith("### "):
-            if current:
-                sections.append(current)
-            current = {"title": line[4:].strip(), "body": []}
-        elif current is not None:
-            current["body"].append(line)
-    if current:
-        sections.append(current)
-    out: List[Dict[str, str]] = []
-    for section in sections:
-        title = section["title"]
-        if "☠" not in title:
-            continue
-        body = "\n".join(section["body"])
-        match = re.search(r"\((https?://[^)\s]+)\)", body)
-        if not match:
-            continue
-        name = re.sub(r"^[^\w(]+", "", title)
-        name = re.sub(r"\s{2,}", " ", name).strip()
-        out.append({"name": name, "url": match.group(1), "source": "Big Ass Data Broker Opt-Out List"})
-        if len(out) >= limit:
-            break
-    return out
+def broker_opt_outs() -> List[Dict[str, str]]:
+    return [{"name": name, "url": url} for name, url in _BROKERS]
 
 
 def build(*, lens: str, findings: List[Any], accounts: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -115,6 +108,7 @@ def build(*, lens: str, findings: List[Any], accounts: List[Dict[str, Any]]) -> 
     block: Dict[str, Any] = {
         "accountDeletion": deletion_links(accounts),
         "dataBrokers": broker_opt_outs() if privacy else [],
+        "stateRequest": dict(_STATE_REQUEST) if privacy else {},
         "history": _HISTORY if secrets else "",
         "note": "Optic does not close accounts, opt you out, or rewrite git history. These are links and steps for you to use if you want them.",
     }

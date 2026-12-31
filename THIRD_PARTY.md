@@ -1,8 +1,8 @@
 # Third-party code and data
 
-Optic stays MIT. Everything below is either a declared dependency (installed, not copied) or a file under `third_party/` with its own license. GPL, AGPL and share-alike data live only in `third_party/copyleft/` so that folder can be deleted without touching Optic's own code. Adapters in `integrations/` read those files at runtime and do nothing if the folder is gone.
+Optic stays MIT. Everything below is either a declared dependency (installed, not copied) or a file under `third_party/` with its own license. Share-alike data lives only in `third_party/copyleft/` so that folder can be deleted without touching Optic's own code. Adapters in `integrations/` read those files at runtime and do nothing if the folder is gone.
 
-Removing `third_party/copyleft/` disables WhatsMyName username questions and the data-broker opt-out links. The rest of the audit still runs.
+Removing `third_party/copyleft/` disables WhatsMyName username questions. The rest of the audit still runs.
 
 ## Vendored in this repository
 
@@ -10,25 +10,22 @@ Removing `third_party/copyleft/` disables WhatsMyName username questions and the
 | --- | --- | --- | --- |
 | [WebBreacher/WhatsMyName](https://github.com/WebBreacher/WhatsMyName) `wmn-data.json` | CC BY-SA 4.0 | `third_party/copyleft/whatsmyname/` | "Are these you?" for one confirmed username, capped at 8 allowlisted sites. A hit is a question, not a confirmation. |
 | [jdm-contrib/jdm](https://github.com/jdm-contrib/jdm) sites | MIT | `third_party/jdm/` | Deletion URLs for accounts the user already confirmed. Field subset (name, url, difficulty, domains); translation notes and the ngrok entry dropped (Hermes's install scanner reads ngrok as a tunnelling tool). |
-| [yaelwrites/Big-Ass-Data-Broker-Opt-Out-List](https://github.com/yaelwrites/Big-Ass-Data-Broker-Opt-Out-List) | CC BY-NC-SA 4.0 | `third_party/copyleft/badbool/` | Privacy-lens opt-out links, parsed from the upstream README. Non-commercial. Optic does not submit opt-outs. |
 | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) rule regexes | MIT | `third_party/gitleaks/rules.json` | A subset of rule ids applied to text Optic has already read. The gitleaks binary is not included. |
 
-## Declared dependencies (`requirements.txt`)
+The data-broker links are Optic's own list (`integrations/remediation.py`), checked against each broker's own page or its filing in [California's public registry](https://cppa.ca.gov/data_broker_registry).
 
-Imported when installed. Each audit still runs if a package is missing; that adapter no-ops or uses the stdlib fallback.
+## Python packages
+
+Hermes installs pypdf, python-docx and detect-secrets from `python_dependencies` in `plugin.yaml`, after asking. Pillow and cryptography come with Hermes. Each audit still runs if one is missing: that check is skipped or uses a simpler built-in version.
 
 | Package | License | How Optic uses it |
 | --- | --- | --- |
-| pyrage | MIT | One-time age key for working files. The receipt names the cipher and records that the key was destroyed. |
-| cryptography | Apache-2.0 OR BSD-3-Clause | AES-GCM fallback when pyrage is absent. |
+| cryptography | Apache-2.0 OR BSD-3-Clause | AES-GCM encryption for working files, with a one-time key. |
 | detect-secrets | Apache-2.0 | Extra credential plugins on text already in memory. Matches are masked. High-entropy plugins are not enabled. |
-| networkx | BSD-3-Clause | Shortest paths for "what a stranger could connect". |
 | Pillow | MIT-CMU | EXIF GPS presence on photos inside the user's own archives. Coordinates are not stored. |
-| ImageHash | BSD-2-Clause | Perceptual hashes so duplicate photos can be counted without keeping the images. |
+| ImageHash | BSD-2-Clause | Optional, not installed for you. Counts duplicate photos without keeping the images. It brings in scipy. |
 | pypdf | BSD-3-Clause | PDF text and the author field. |
-| pdfplumber | MIT | Preferred PDF text extraction when it imports. |
 | python-docx | MIT | DOCX text and core properties. |
-| mf2py | MIT | `rel=me` and h-card on the user's site, in addition to the built-in parser. |
 | Faker | MIT | Synthetic personas in `tests/personas.py`, used by `tests/test_integrations.py`. |
 
 Optional, not installed by default, and not downloaded unless you opt in:
@@ -70,6 +67,5 @@ Ollama is not a Python dependency. `OPTIC_LOCAL_BACKEND=ollama` talks only to `1
 ## License notes that matter
 
 - **CC BY-SA (WhatsMyName).** The JSON is an adaptation kept under that license in `third_party/copyleft/whatsmyname/`. Optic's Python does not copy the site strings into the MIT modules.
-- **CC BY-NC-SA (data-broker list).** Non-commercial. Do not ship `third_party/copyleft/badbool/` in a commercial product. Deleting the folder removes the links.
-- **Age / pyrage.** Working files are ciphertext. The purge receipt's `eraseMethod` is `one-time-key-destroyed`, `overwriteReliable` is false, and `keyDestroyed` must be true or Phase 3 does not start.
+- **Working files.** They are only ever written encrypted. The receipt's `eraseMethod` is `one-time-key-destroyed`, `overwriteReliable` is false, and `keyDestroyed` must be true or Phase 3 does not start.
 - **HIBP range API.** Only the first 5 hex characters of the SHA-1 of a password are sent, and only when a caller passes `hibp_password` to `execute_zero_input_sweep`. The CLI does not accept a password (it would land in shell history). The password and the full hash are not stored.

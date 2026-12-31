@@ -3,8 +3,6 @@
 * Security headers on the user's site (the same header questions Lissy93/web-check
   asks). The implementation is Optic's; web-check itself is an AGPL web app and
   is not vendored.
-* mf2py for rel=me and h-card when the package imports. The existing HTML parser
-  still runs.
 * crt.sh certificate transparency for the user's domain only.
 * A small lookalike-domain generator in the spirit of dnstwist, checked through
   the fetcher (cap 4). dnstwist is not imported: it does its own DNS outside
@@ -37,21 +35,8 @@ _HEADER_NAMES = (
 )
 
 
-def _handles_from_url(url: str) -> List[Dict[str, str]]:
-    found = []
-    for plat, rx in _HANDLE_FROM_URL:
-        m = rx.search(url or "")
-        if not m:
-            continue
-        if plat == "mastodon":
-            found.append({"platform": "mastodon", "handle": f"{m.group(2)}@{m.group(1)}"})
-        else:
-            found.append({"platform": plat, "handle": m.group(1)})
-    return found
-
-
 def enrich_website(ctx: Any, result: Any, fetch: Any, url: str) -> None:
-    """Add header findings and mf2py discoveries onto a website SourceResult."""
+    """Add header findings onto a website SourceResult."""
     try:
         headers = {str(k).lower(): v for k, v in (getattr(fetch, "headers", None) or {}).items()}
         if url.startswith("https://"):
@@ -71,27 +56,6 @@ def enrich_website(ctx: Any, result: Any, fetch: Any, url: str) -> None:
                 ))
     except Exception:
         pass
-    try:
-        import mf2py
-
-        parsed = mf2py.parse(doc=fetch.text())
-    except Exception:
-        return
-    urls: List[str] = list((parsed.get("rels") or {}).get("me") or [])
-    for item in parsed.get("items") or []:
-        if "h-card" not in (item.get("type") or []):
-            continue
-        for card_url in (item.get("properties") or {}).get("url") or []:
-            if isinstance(card_url, str):
-                urls.append(card_url)
-    seen = {(d.get("platform"), str(d.get("handle") or "").lower()) for d in result.discovered}
-    for card_url in urls:
-        for disc in _handles_from_url(card_url):
-            key = (disc["platform"], disc["handle"].lower())
-            if key in seen:
-                continue
-            seen.add(key)
-            result.discovered.append(disc)
 
 
 def _from_fetch(res: Any) -> tuple:

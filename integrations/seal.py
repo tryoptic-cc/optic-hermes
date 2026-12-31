@@ -6,9 +6,8 @@ when a temp file is required, writes only ciphertext under a one-time key.
 Purge destroys that key. The ciphertext that remains until the file is unlinked
 cannot be opened.
 
-Preference order: age via pyrage, then AES-GCM via cryptography, then an
-HMAC-SHA256 keystream from the standard library. The receipt names which one
-ran. None of them claim that overwriting the file erased plaintext, because
+AES-GCM via cryptography (which Hermes installs), or an HMAC-SHA256 keystream
+from the standard library without it. The receipt names which one ran. None of them claim that overwriting the file erased plaintext, because
 plaintext was never written.
 """
 
@@ -50,43 +49,6 @@ class Sealer:
         self.destroyed = True
 
 
-class _AgeSealer(Sealer):
-    name = "age"
-
-    def __init__(self) -> None:
-        super().__init__()
-        import pyrage
-        from pyrage import x25519
-
-        ident = x25519.Identity.generate()
-        self._secret = bytearray(str(ident).encode("utf-8"))
-        self._recipient = ident.to_public()
-        self._pyrage = pyrage
-        self._identity_cls = x25519.Identity
-        del ident
-
-    def seal(self, data: bytes) -> bytes:
-        if self.destroyed:
-            raise RuntimeError("age key already destroyed")
-        return self._pyrage.encrypt(data, [self._recipient])
-
-    def open(self, blob: bytes) -> bytes:
-        if self.destroyed or not self._secret:
-            raise RuntimeError("age key already destroyed")
-        ident = self._identity_cls.from_str(self._secret.decode("utf-8"))
-        try:
-            return self._pyrage.decrypt(blob, [ident])
-        finally:
-            del ident
-
-    def destroy(self) -> None:
-        for i in range(len(self._secret)):
-            self._secret[i] = 0
-        self._secret = bytearray()
-        self._recipient = None
-        self.destroyed = True
-
-
 class _AesSealer(Sealer):
     name = "aes-gcm"
 
@@ -120,7 +82,7 @@ class _AesSealer(Sealer):
 
 
 class _HmacSealer(Sealer):
-    """Last resort when neither pyrage nor cryptography is installed."""
+    """Last resort when cryptography is not installed."""
 
     name = "hmac-sha256"
 
@@ -161,10 +123,6 @@ class _HmacSealer(Sealer):
 
 
 def open_sealer() -> Sealer:
-    try:
-        return _AgeSealer()
-    except Exception:
-        pass
     try:
         return _AesSealer()
     except Exception:

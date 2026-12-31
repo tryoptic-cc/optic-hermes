@@ -161,34 +161,11 @@ def _read_docx_text(path: Path) -> str:
 
 
 def _read_pdf_text(path: Path) -> str:
-    """Best-effort local PDF text extraction (pdfplumber/pypdf/pymupdf if available, else raw text fallback)."""
+    """Best-effort local PDF text extraction (pypdf, else a raw text fallback)."""
     try:
         from .integrations.documents import extract_pdf_text
         text = extract_pdf_text(path)
         if text.strip():
-            return text[:15000]
-    except Exception:
-        pass
-    for mod_name in ("pypdf", "PyPDF2"):
-        try:
-            mod = __import__(mod_name)
-            reader = mod.PdfReader(str(path))
-            chunks = []
-            for page in reader.pages[:8]:
-                t = page.extract_text() or ""
-                if t.strip():
-                    chunks.append(t.strip())
-            if chunks:
-                return "\n\n".join(chunks)[:15000]
-        except Exception:
-            pass
-    try:
-        import fitz  # type: ignore
-        doc = fitz.open(str(path))
-        chunks = [page.get_text("text") for page in list(doc)[:8]]
-        doc.close()
-        text = "\n\n".join(c.strip() for c in chunks if c.strip())
-        if text:
             return text[:15000]
     except Exception:
         pass

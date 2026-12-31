@@ -242,6 +242,8 @@ def to_markdown(report: Dict[str, Any]) -> str:
             lines += ["", "Data-broker opt-out pages (you do this yourself; Optic does not send them anything):"]
             for item in rem["dataBrokers"]:
                 lines.append(f"- {item.get('name')}: {item.get('url')}")
+        if rem.get("stateRequest"):
+            lines += ["", f"{rem['stateRequest']['who']} {rem['stateRequest']['url']}"]
         lines.append("")
     if r.get("unchecked"):
         lines += ["## Couldn't check", *[f"- {u}" for u in r["unchecked"]], ""]

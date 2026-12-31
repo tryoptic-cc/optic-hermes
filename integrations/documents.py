@@ -1,6 +1,6 @@
 """Resume and export text plus file metadata.
 
-pdfplumber, pypdf and python-docx are used when they import. A small stdlib
+pypdf and python-docx are used when they import. A small stdlib
 fallback covers the PDF Info dictionary and DOCX core.xml so metadata findings
 still run without those packages. Author emails are masked by the caller.
 """
@@ -20,30 +20,28 @@ _EMAIL_RX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 def extract_pdf_text(path: Path) -> str:
-    try:
-        import pdfplumber
-
-        with pdfplumber.open(str(path)) as pdf:
-            chunks = [(page.extract_text() or "").strip() for page in pdf.pages[:8]]
-        text = "\n\n".join(c for c in chunks if c)
-        if text.strip():
-            return text[:15000]
-    except Exception:
-        pass
+    """Text as it sits on the page, so a job and the dates at the far right of its line stay together."""
     try:
         import pypdf
 
-        reader = pypdf.PdfReader(str(path))
-        chunks = []
-        for page in reader.pages[:8]:
-            t = page.extract_text() or ""
-            if t.strip():
-                chunks.append(t.strip())
-        if chunks:
-            return "\n\n".join(chunks)[:15000]
+        pages = list(pypdf.PdfReader(str(path)).pages[:8])
     except Exception:
-        pass
-    return ""
+        return ""
+    chunks = []
+    for page in pages:
+        text = {}
+        for mode in ("layout", "plain"):
+            try:
+                raw = page.extract_text(extraction_mode=mode) or ""
+            except Exception:
+                raw = ""
+            text[mode] = "\n".join(re.sub(r"[ \t]{2,}", "   ", line).strip() for line in raw.splitlines() if line.strip())
+        # Layout mode skips some fonts and rotated text. Use plain text when it dropped a lot.
+        size = {mode: len(re.sub(r"\s", "", t)) for mode, t in text.items()}
+        best = text["layout"] if size["layout"] >= 0.8 * size["plain"] else text["plain"]
+        if best:
+            chunks.append(best)
+    return "\n\n".join(chunks)[:15000]
 
 
 def extract_docx_text(path: Path) -> str:
