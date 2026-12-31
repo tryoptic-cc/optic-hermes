@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -83,14 +84,14 @@ def test_purge_destroys_the_key_and_never_writes_plaintext():
     ws.stash("resume", "hello")
     receipt = ws.purge()
     body = receipt.to_dict()
-    assert receipt.files_overwritten == 1
+    assert receipt.files_removed == 1
     assert not path.exists()
     assert receipt.verified
     assert receipt.chars_cleared == 5
     assert body["keyDestroyed"] is True
     assert body["plaintextOnDisk"] is False
     assert body["overwriteReliable"] is False
-    assert body["cipher"] in ("age", "aes-gcm", "hmac-sha256")
+    assert body["cipher"] in ("aes-gcm", "hmac-sha256")
     assert ws._sealer.destroyed
     with pytest.raises(Exception):
         ws.read_tmp("raw.txt")
@@ -174,8 +175,31 @@ def test_pdf_author_email_is_masked(tmp_path):
     assert findings and "j***@example.com" in blob
 
 
+def test_pdf_resume_keeps_each_job_with_its_dates(tmp_path):
+    """Word processors often draw the right-hand dates after all the job titles."""
+    pytest.importorskip("pypdf")
+    items = [(50, 700, "Staff Software Engineer at Acme Cloud"), (50, 660, "Senior Software Engineer, Globex Systems"),
+             (450, 700, "Jan 2022 - Present"), (450, 660, "Jun 2018 - Dec 2021")]
+    ops = "BT /F1 11 Tf " + " ".join(f"1 0 0 1 {x} {y} Tm ({t}) Tj" for x, y, t in items) + " ET"
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+               "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+               "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", f"<</Length {len(ops)}>>stream\n{ops}\nendstream"]
+    pdf, offsets = b"%PDF-1.4\n", []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{i} 0 obj\n{obj}\nendobj\n".encode()
+    xref = len(pdf)
+    pdf += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    pdf += f"trailer<</Size 6/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF".encode()
+    path = tmp_path / "resume.pdf"
+    path.write_bytes(pdf)
+    text = mod("integrations.documents").extract_pdf_text(path)
+    entries = mod("consistency").extract_timeline_entries(text, "Resume")
+    assert [(e.org_tokens[-1], e.start_str) for e in entries] == [("cloud", "Jan 2022"), ("systems", "Jun 2018")]
+
+
 def test_archive_gps_takeout_and_tweets_drop_raw_values(tmp_path):
-    from PIL import Image
+    Image = pytest.importorskip("PIL.Image")
     from PIL.ExifTags import IFD
 
     img = Image.new("RGB", (8, 8), (1, 2, 3))
@@ -218,7 +242,7 @@ def test_stylometry_links_copies_and_not_unrelated_prose():
     ]) is None
 
 
-def test_networkx_path_and_known_for_topics():
+def test_linkage_path_and_known_for_topics():
     onto = mod("ontology")
     graphx = mod("integrations.graphx")
     topics = mod("integrations.topics")
@@ -236,24 +260,41 @@ def test_networkx_path_and_known_for_topics():
         title="A public email is on that profile", why="because", fix="remove it",
     ), phase="local")
     paths = graphx.linkage_paths(g)
-    assert paths and paths[0].get("via") == "networkx"
+    assert paths and paths[0]["steps"][:2] == ["Github @ada", "same username on Gitlab @ada"]
     assert any("email" in step.lower() for step in paths[0]["steps"])
     assert topics.known_for(g) == ["Rust"]
 
 
-def test_remediation_links_come_from_vendored_lists():
+def test_remediation_links():
     rem = mod("integrations.remediation")
     links = rem.deletion_links([{"platform": "github", "handle": "octo"}])
     assert links and "github.com" in links[0]["url"]
     brokers = rem.broker_opt_outs()
-    assert brokers and any("acxiom.com" in b["url"] or "spokeo.com" in b["url"] for b in brokers)
+    assert len({b["name"] for b in brokers}) == len(brokers) >= 8
+    assert all(b["url"].startswith("https://") for b in brokers)
     block = rem.build(
         lens="shadow",
         findings=[type("F", (), {"kind": "secret"})()],
         accounts=[{"platform": "github", "handle": "octo"}],
     )
     assert "git-filter-repo" in block["history"]
+    assert block["stateRequest"]["url"] == "https://privacy.ca.gov/drop/" and "California residents" in block["stateRequest"]["who"]
+    career = rem.build(lens="career", findings=[], accounts=[{"platform": "github", "handle": "octo"}])
+    assert not career["dataBrokers"] and not career["stateRequest"]
     assert "AKIA" not in block["history"]
+
+
+def test_packages_hermes_installs_are_the_ones_the_code_uses():
+    """plugin.yaml is what Hermes installs from: few packages, each with a floor and a ceiling."""
+    declared = re.findall(r'^  - "([a-z0-9-]+)>=[\d.]+,<\d+"$', (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8"), re.M)
+    assert declared == ["pypdf", "python-docx", "detect-secrets"]
+    dev = (PLUGIN_DIR / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert all(name in dev for name in declared)
+    allowed = {"pypdf", "docx", "detect_secrets", "PIL", "cryptography", "imagehash"}
+    gone = {"networkx", "pdfplumber", "mf2py", "pyrage", "fitz", "PyPDF2"}
+    code = [p for p in PLUGIN_DIR.rglob("*.py") if not {"tests", "third_party"} & set(p.relative_to(PLUGIN_DIR).parts)]
+    used = {m for p in code for m in re.findall(r"^\s*(?:import|from) (\w+)", p.read_text(encoding="utf-8"), re.M)}
+    assert allowed <= used and not gone & used
 
 
 def test_faker_personas_are_seeded_and_detectable():

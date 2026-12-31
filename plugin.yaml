@@ -26,6 +26,12 @@ provides_tools:
 provides_hooks: []
 provides_middleware: []
 requires_env: []
+# Pillow and cryptography come with Hermes. Duplicate-photo matching also needs ImageHash, which is not
+# installed for you because it brings in scipy.
+python_dependencies:
+  - "pypdf>=5,<8"
+  - "python-docx>=1.1,<2"
+  - "detect-secrets>=1.5,<2"
 config_schema:
   default_region:
     type: str

@@ -1950,7 +1950,7 @@ function RemediationPanel({ remediation, lens, onDispatchPrompt }) {
           h(
             'div',
             { className: 'ox-row ox-between' },
-            h('b', null, 'Remove yourself from people-search sites'),
+            h('b', null, 'Remove yourself from data-broker sites'),
             onDispatchPrompt
               ? h(
                   Btn,
@@ -1959,7 +1959,7 @@ function RemediationPanel({ remediation, lens, onDispatchPrompt }) {
                     onClick: () =>
                       onDispatchPrompt(
                         'Optic · Data Broker Opt-Outs',
-                        `Walk me through opting out of these people-search sites step by step: ${brokers
+                        `Walk me through opting out of these data brokers step by step: ${brokers
                           .map(b => `${b.name} (${b.url})`)
                           .join(', ')}.`
                       )
@@ -1974,7 +1974,16 @@ function RemediationPanel({ remediation, lens, onDispatchPrompt }) {
             brokers.map((item, i) =>
               h('a', { key: `b${i}`, href: item.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, `${item.name} opt-out ↗`)
             )
-          )
+          ),
+          rem.stateRequest?.url
+            ? h(
+                'p',
+                { className: 'ox-dim' },
+                rem.stateRequest.who,
+                ' ',
+                h('a', { href: rem.stateRequest.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, `${rem.stateRequest.name} ↗`)
+              )
+            : null
         )
       : null,
     closings.length > 0

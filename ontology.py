@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import detectors as det
-from .consistency import _jaccard, extract_timeline_entries
+from .consistency import extract_timeline_entries, pair_entries
 from .lenses import LENSES
 
 NODE_TYPES = ("Person", "Identity", "Surface", "Artifact", "Claim", "Organization", "Topic",
@@ -375,15 +375,9 @@ def build_local_graph(
     names = list(claims_by_doc)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            for ca, ea in claims_by_doc[a]:
-                best: Optional[Tuple[float, Node, Any]] = None
-                for cb, eb in claims_by_doc[b]:
-                    j = _jaccard(ea.org_tokens, eb.org_tokens)
-                    if j >= 0.5 and (best is None or j > best[0]):
-                        best = (j, cb, eb)
-                if not best:
-                    continue
-                _, cb, eb = best
+            said = set()  # a job listed twice in both documents is still one mismatch
+            for ia, ib in pair_entries([e for _, e in claims_by_doc[a]], [e for _, e in claims_by_doc[b]]):
+                (ca, ea), (cb, eb) = claims_by_doc[a][ia], claims_by_doc[b][ib]
                 same_start = abs((ea.start_ym[0] * 12 + ea.start_ym[1]) - (eb.start_ym[0] * 12 + eb.start_ym[1])) <= 1
                 if ea.end_ym is None or eb.end_ym is None:
                     same_end = ea.end_ym is None and eb.end_ym is None
@@ -393,7 +387,10 @@ def build_local_graph(
                     g.edge(ca, "corroborates", cb, source="cross-doc", confidence=0.85)
                 else:
                     g.edge(ca, "contradicts", cb, source="cross-doc", confidence=0.8)
-                    _attach_finding(g, ca, _mismatch_finding(ca, cb, a, b), phase=PHASE_LOCAL)
+                    f = _mismatch_finding(ca, cb, a, b)
+                    if (f.title, f.excerpt) not in said:
+                        said.add((f.title, f.excerpt))
+                        _attach_finding(g, ca, f, phase=PHASE_LOCAL)
 
     # Local repos = shipped work (demonstrates, which is stronger than "mentions")
     for r in repos[:12]:

@@ -5,7 +5,7 @@ Enforces the exact three-phase privacy architecture across all requested lenses:
                      LinkedIn docs and local social ZIPs with **NO network**
                      (enforced by ``pipeline.no_network()``). Build the typed
                      ontology graph and save local reports.
-  PHASE 2  PURGE     Overwrite and remove Optic's working files, clear raw in-memory
+  PHASE 2  PURGE     Destroy the working files' one-time key and delete them, clear raw in-memory
                      document buffers, strip private graph props, preserve ONLY
                      non-sensitive public handles, websites and links, and issue an
                      HMAC-signed ``PurgeReceipt``.
@@ -371,7 +371,7 @@ def execute_zero_input_sweep(
     )
 
     # ══════════════════════════════════════════════════════════════════════
-    # PHASE 2: PURGE — overwrite working files, clear sensitive buffers, sign receipt
+    # PHASE 2: PURGE — destroy the one-time key, delete working files, clear buffers, sign receipt
     # ══════════════════════════════════════════════════════════════════════
     phase_states["purge"] = {"status": "running", "detail": "Clearing temporary local copies before going online"}
     receipt: PurgeReceipt = purge_local_workspace(local_res)

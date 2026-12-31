@@ -1,8 +1,8 @@
 """Local archive extras: photo GPS, perceptual hashes, X archive text, Google Takeout locations.
 
 Images are opened in memory. GPS coordinates are counted and then dropped; they
-are not written into findings. Perceptual hashes (imagehash, or a no-op when
-Pillow is missing) stay local so Optic can say two photos match without keeping
+are not written into findings. Perceptual hashes (optional ImageHash
+package, otherwise skipped) stay local so Optic can say two photos match without keeping
 the pictures. X/Twitter archive text follows the tweet.js shape documented by
 twitter-archive-parser; Optic does not write a second unpacked archive.
 """

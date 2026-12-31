@@ -140,6 +140,28 @@ def _jaccard(a: List[str], b: List[str]) -> float:
     return len(sa & sb) / len(sa | sb)
 
 
+def pair_entries(a: List[TimelineEntry], b: List[TimelineEntry], min_similarity: float = 0.5) -> List[Tuple[int, int]]:
+    """Match the same job across two documents. Each entry is used once: closest wording first, then closest dates."""
+    now = datetime.now()
+    today = (now.year, now.month)
+
+    def months_apart(x: TimelineEntry, y: TimelineEntry) -> int:
+        return (abs(_ym_months(x.start_ym) - _ym_months(y.start_ym))
+                + abs(_ym_months(x.end_ym or today) - _ym_months(y.end_ym or today)))
+
+    options = sorted((-sim, months_apart(x, y), i, j) for i, x in enumerate(a) for j, y in enumerate(b)
+                     if (sim := _jaccard(x.org_tokens, y.org_tokens)) >= min_similarity)
+    used_a: set[int] = set()
+    used_b: set[int] = set()
+    pairs: List[Tuple[int, int]] = []
+    for _, _, i, j in options:
+        if i not in used_a and j not in used_b:
+            used_a.add(i)
+            used_b.add(j)
+            pairs.append((i, j))
+    return sorted(pairs)
+
+
 def _extract_title_signals(text: str) -> List[str]:
     low = text.lower()
     return sorted({kw for kw in _TITLE_KEYWORDS if re.search(r"\b" + re.escape(kw) + r"\b", low)})

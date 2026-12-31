@@ -179,6 +179,29 @@ def test_full_audit_is_concrete_private_and_remembers(person):
     assert any(w["url"] == "https://mona.dev" for w in saved["websiteCandidates"])  # linked, so asked about
 
 
+@pytest.mark.parametrize("resume, linkedin, expected", [
+    # The same job written twice on the resume, once on LinkedIn.
+    ("Staff Software Engineer at Acme Cloud   Jan 2022 - Present\nAcme Cloud, Staff Software Engineer   Jan 2022 - Present\n",
+     "Staff Software Engineer at Acme Cloud   Mar 2022 - Present\n", ["Jan 2022–Present vs Mar 2022–Present"]),
+    # Written twice in both.
+    ("Staff Software Engineer at Acme Cloud   Jan 2022 - Present\nAcme Cloud, Staff Software Engineer   Jan 2022 - Present\n",
+     "Staff Software Engineer at Acme Cloud   Mar 2022 - Present\nAcme Cloud, Staff Software Engineer   Mar 2022 - Present\n",
+     ["Jan 2022–Present vs Mar 2022–Present"]),
+    # Two stints with one title at one company: each is compared with its own dates, in any order.
+    ("Software Engineer at Acme Cloud   Jan 2015 - Dec 2016\nSoftware Engineer at Acme Cloud   Jan 2020 - Dec 2022\n",
+     "Software Engineer at Acme Cloud   Jan 2020 - Dec 2022\nSoftware Engineer at Acme Cloud   Jan 2015 - Dec 2016\n", []),
+    # A promotion with one wrong date.
+    ("Engineer at Acme Cloud   Jan 2018 - Dec 2019\nSenior Engineer at Acme Cloud   Jan 2020 - Present\n",
+     "Senior Engineer at Acme Cloud   Jun 2020 - Present\nEngineer at Acme Cloud   Jan 2018 - Dec 2019\n",
+     ["Jan 2020–Present vs Jun 2020–Present"]),
+])
+def test_each_date_mismatch_is_reported_once(resume, linkedin, expected):
+    onto = mod("ontology")
+    g = onto.build_local_graph(lens="career", intended_signal="", self_name=None, identity={},
+                               documents={"Resume": resume, "LinkedIn export": linkedin}, repos=[], snippets=[])
+    assert [f.props["excerpt"] for f in g.of_type("Finding") if f.props["kind"] == "mismatch"] == expected
+
+
 def test_second_run_needs_no_input_and_respects_not_me(person):
     run(wider_search=True)
     idn = mod("identity")

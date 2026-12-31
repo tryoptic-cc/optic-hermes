@@ -1,0 +1,17 @@
+# Everything the tests need. Users don't install this file: Hermes reads python_dependencies in plugin.yaml.
+pypdf>=5,<8
+python-docx>=1.1,<2
+detect-secrets>=1.5,<2
+
+# Come with Hermes
+cryptography>=42
+Pillow>=10
+fastapi>=0.104,<1
+
+# Optional: duplicate-photo matching
+ImageHash>=4.3,<6
+
+# Tests only
+pytest>=8
+httpx>=0.27
+Faker>=24
