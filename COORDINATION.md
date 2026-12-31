@@ -37,7 +37,7 @@ Existing files (small hooks only; no renames and no reformatting):
 - `steering.py` — optional local backends
 - `audit.py` — those fields in the compact tool result
 - `cli.py` — `hermes optic setup` and `run` open the terminal scene
-- `desktop/plugin.js` — compact Windows 95 UI, setup wizard (with its animated pixel monitor), footprint map and remediation block
+- `desktop/plugin.js` — the window, in the look of tryoptic.cc (Results, Test a draft, Map, Privacy and setup), with its font embedded at the end of the file
 - `plugin.yaml` — version 1.0.0
 
 New files:
@@ -45,7 +45,7 @@ New files:
 - `integrations/`
 - `third_party/` (includes `third_party/copyleft/`)
 - `tests/test_integrations.py` and `tests/personas.py` (Faker personas)
-- `backend/draft_check.py` and `tests/test_draft_check.py` (Test a Draft)
+- `backend/draft_check.py` and `tests/test_draft_check.py` (Test a draft)
 - `cli_scene.py` and `tests/test_cli_scene.py` (the carpet scene for `hermes optic setup`; stdlib only, plain lines when not a terminal)
 - `desktop/preview/` (browser preview against the real backend)
 - `tests/test_hermes_connection.py` (Hermes' own test kit) and `tests/test_real_hermes.py` (Optic inside a real Hermes, in both plugin modes)

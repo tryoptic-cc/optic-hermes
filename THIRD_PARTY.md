@@ -11,6 +11,7 @@ Removing `third_party/copyleft/` disables WhatsMyName username questions. The re
 | [WebBreacher/WhatsMyName](https://github.com/WebBreacher/WhatsMyName) `wmn-data.json` | CC BY-SA 4.0 | `third_party/copyleft/whatsmyname/` | "Are these you?" for one confirmed username, capped at 8 allowlisted sites. A hit is a question, not a confirmation. |
 | [jdm-contrib/jdm](https://github.com/jdm-contrib/jdm) sites | MIT | `third_party/jdm/` | Deletion URLs for accounts the user already confirmed. Field subset (name, url, difficulty, domains); translation notes and the ngrok entry dropped (Hermes's install scanner reads ngrok as a tunnelling tool). |
 | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) rule regexes | MIT | `third_party/gitleaks/rules.json` | A subset of rule ids applied to text Optic has already read. The gitleaks binary is not included. |
+| [rsms/inter](https://github.com/rsms/inter) variable font, Latin | OFL-1.1 | `desktop/plugin.js` (license in `third_party/inter/`) | The window's typeface, copied unchanged from `@fontsource-variable/inter` 6.0.2 and embedded so that opening the window never contacts a font server. |
 
 The data-broker links are Optic's own list (`integrations/remediation.py`), checked against each broker's own page or its filing in [California's public registry](https://cppa.ca.gov/data_broker_registry).
 

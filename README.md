@@ -50,7 +50,7 @@ hermes optic forget         # delete everything Optic stored
 /optic [career|founder|visa|privacy]   # latest readout, in any Hermes chat
 ```
 
-The Hermes Desktop window (sidebar → Optic) does the same with buttons.
+The Hermes Desktop window (sidebar → Optic) does the same with buttons. It has four pages: Results, Test a draft, Map and Privacy.
 
 ## What happens during an audit
 

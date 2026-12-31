@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -328,10 +329,17 @@ def test_sqlite_store_closes_connections_cleanly():
     assert unclosed == []
 
 
+def _panel_code(src: str) -> str:
+    """The panel without its embedded font, whose base64 text can spell any short word by chance."""
+    code, font = src.split("const OX_FONT = ")
+    assert "data:font/woff2;base64," in font and "data:font" not in code
+    return code
+
+
 def test_desktop_ui_keeps_neuron_engine_completely_behind_the_scenes():
     ui_path = PLUGIN_DIR / "desktop" / "plugin.js"
     src = ui_path.read_text(encoding="utf-8")
-    low = src.lower()
+    low = _panel_code(src).lower()
     # User-facing UI must not expose neuron tweaking controls, sliders, or Qwen jargon
     for forbidden in (
         "neuron lab",
@@ -466,8 +474,11 @@ def test_agentic_ui_replaces_passive_cya_box_and_supports_simulation():
     assert "If you want to close or clean something" not in src
     assert "you do this yourself" not in src
     assert "Close ${item.name}:" not in src
-    assert "What-If Signal Simulator" in src
+    assert "Test a draft" in src
     assert "Fix with Hermes" in src
+    # Opening the window must not contact anyone: the font is embedded and nothing loads by URL.
+    assert not re.search(r"@import|url\(\s*[\"']?https?:|\bfetch\(|h\('(?:img|script|link|iframe)'", _panel_code(src))
+    assert (PLUGIN_DIR / "third_party" / "inter" / "LICENSE").is_file()
 
     bs = mod("backend.store")
     runner = mod("backend.runner")
