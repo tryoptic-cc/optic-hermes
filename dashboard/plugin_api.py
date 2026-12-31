@@ -1,64 +1,51 @@
-"""Thin Hermes dashboard mount forwarding directly to Optic's unique backend router."""
+"""The backend of Optic's window in Hermes Desktop. Hermes imports this file on its own and mounts the router.
+
+The routes live in ``backend/api.py``, shared with ``hermes optic serve``. They are loaded as a separate copy of
+the package, because this file has no parent package to import from. ``__init__.py`` is not run in that copy: it
+declares the plugin's tools, which Hermes has already loaded.
+"""
 
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import sys
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
-_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-if str(_PLUGIN_ROOT.parent) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_ROOT.parent))
+from fastapi import APIRouter, Depends, HTTPException
 
-try:
-    from optic.backend.api import router  # type: ignore
-except Exception:  # pragma: no cover — fallback when directory name is optic-hermes
-    pkg_name = "_optic_backend_mount"
-    if pkg_name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(
-            pkg_name,
-            str(_PLUGIN_ROOT / "__init__.py"),
-            submodule_search_locations=[str(_PLUGIN_ROOT)],
-        )
-        pkg = importlib.util.module_from_spec(spec)
-        pkg.__path__ = [str(_PLUGIN_ROOT)]
-        sys.modules[pkg_name] = pkg
+_COPY = "_optic_window"
 
-    def _load(sub: str, file_path: Path, is_pkg: bool = False):
-        full = f"{pkg_name}.{sub}"
-        if full not in sys.modules:
-            spec = importlib.util.spec_from_file_location(
-                full,
-                str(file_path),
-                submodule_search_locations=[str(file_path.parent)] if is_pkg else None,
-            )
-            mod = importlib.util.module_from_spec(spec)
-            if is_pkg:
-                mod.__path__ = [str(file_path.parent)]
-            sys.modules[full] = mod
-            spec.loader.exec_module(mod)
-        return sys.modules[full]
 
-    for name in (
-        "lenses",
-        "schemas",
-        "storage",
-        "identity",
-        "scrubber",
-        "consistency",
-        "netutil",
-        "detectors",
-        "sources",
-        "ontology",
-        "readout",
-        "steering",
-        "analyzer",
-        "harvester",
-        "pipeline",
-    ):
-        _load(name, _PLUGIN_ROOT / f"{name}.py")
-    _load("backend", _PLUGIN_ROOT / "backend" / "__init__.py", is_pkg=True)
-    _load("backend.store", _PLUGIN_ROOT / "backend" / "store.py")
-    _load("backend.runner", _PLUGIN_ROOT / "backend" / "runner.py")
-    api_mod = _load("backend.api", _PLUGIN_ROOT / "backend" / "api.py")
-    router = api_mod.router
+def _load(name: str) -> Any:
+    return importlib.import_module(f"{_COPY}.{name}")
+
+
+# Hermes imports this file again after an update, so drop the copy of the old version.
+for _name in [n for n in sys.modules if n == _COPY or n.startswith(_COPY + ".")]:
+    del sys.modules[_name]
+_package = ModuleType(_COPY)
+_package.__path__ = [str(Path(__file__).resolve().parent.parent)]
+sys.modules[_COPY] = _package
+_host, _api = _load("host"), _load("backend.api")
+
+
+class _Backend:
+    def build_router(self, window: Any) -> APIRouter:
+        def lent() -> Any:
+            """The folders, settings and AI model of the profile this request is for."""
+            try:
+                return _host.from_services(window.services)
+            except RuntimeError as exc:
+                raise HTTPException(409, "Optic is turned off in this Hermes profile. Turn it on under Capabilities, Plugins.") from exc
+
+        async def use(host: Any = Depends(lent)) -> None:
+            _host.use(host)  # async, so the route handler that runs next still sees it
+
+        router = APIRouter(dependencies=[Depends(use)])
+        router.include_router(_api.router)
+        return router
+
+
+dashboard_backend = _Backend()

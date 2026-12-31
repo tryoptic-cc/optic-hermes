@@ -8,7 +8,6 @@ Supports instant one-call deletion via :func:`wipe_all_data`.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import threading
 import uuid
@@ -16,21 +15,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .host import current
+
 _LOCK = threading.Lock()
 
 
 def get_optic_data_dir() -> Path:
-    """Resolve profile-scoped ``$HERMES_HOME/plugin-data/optic`` directory."""
-    env_home = os.environ.get("HERMES_HOME")
-    if env_home:
-        base = Path(env_home).expanduser()
-    else:
-        try:
-            from hermes_constants import get_hermes_home
-            base = Path(get_hermes_home())
-        except Exception:
-            base = Path.home() / ".hermes"
-    data_dir = base / "plugin-data" / "optic"
+    """The folder Hermes gives Optic in the current profile (``plugin-data/optic``), created if needed."""
+    data_dir = current().data_dir
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 

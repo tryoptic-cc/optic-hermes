@@ -24,14 +24,21 @@ import re
 import subprocess
 import sys
 import threading
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional
 
 from . import detectors as det
+from .host import current
 from .schemas import normalize_lens, sanitize_compliance_text
 from .storage import get_optic_data_dir
 
-DEFAULT_STEERING_MODEL = os.environ.get("OPTIC_STEERING_MODEL", "Qwen/Qwen2.5-1.5B-Instruct")
+
+def default_model() -> str:
+    """The on-device model from Optic's settings."""
+    return current().model or os.environ.get("OPTIC_STEERING_MODEL") or "Qwen/Qwen2.5-1.5B-Instruct"
+
+
 _WORKER_SCRIPT = Path(__file__).resolve().parent / "steering_worker.py"
 
 _EMAIL_RX = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -296,8 +303,9 @@ class _WorkerPool:
         self._info = info
         return info
 
-    def request(self, payload: Dict[str, Any], *, model_id: str = DEFAULT_STEERING_MODEL,
+    def request(self, payload: Dict[str, Any], *, model_id: Optional[str] = None,
                 timeout: float = 300.0) -> Dict[str, Any]:
+        model_id = model_id or default_model()
         py_exe = resolve_steering_python()
         if not py_exe:
             return {
@@ -322,7 +330,7 @@ class _WorkerPool:
                 except Exception as exc:  # noqa: BLE001
                     box["error"] = exc
 
-            t = threading.Thread(target=_go, daemon=True)
+            t = threading.Thread(target=copy_context().run, args=(_go,), daemon=True)
             t.start()
             t.join(timeout)
             if t.is_alive():
@@ -373,7 +381,7 @@ def is_model_cached(model_id: str) -> bool:
 
 def resolve_cached_model(preferred: Optional[str] = None) -> Optional[str]:
     """Pick the best local Qwen model already cached on disk (prefer requested, then 1.5B, then 0.5B)."""
-    ordered = [preferred or DEFAULT_STEERING_MODEL, "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen2.5-0.5B-Instruct"]
+    ordered = [preferred or default_model(), "Qwen/Qwen2.5-1.5B-Instruct", "Qwen/Qwen2.5-0.5B-Instruct"]
     seen = set()
     for mid in ordered:
         if not mid or mid in seen:
@@ -389,7 +397,7 @@ def steering_status(model_id: Optional[str] = None) -> Dict[str, Any]:
     py_exe = resolve_steering_python()
     cache_dir = get_optic_data_dir() / "steering_cache"
     cached_files = [p.name for p in cache_dir.glob("steering_*.pt")] if cache_dir.is_dir() else []
-    requested = model_id or DEFAULT_STEERING_MODEL
+    requested = model_id or default_model()
     cached_model = resolve_cached_model(requested)
     running_info = _POOL._info if (_POOL._proc is not None and _POOL._proc.poll() is None) else None
     ready = bool(py_exe and (running_info or cached_model))
@@ -430,7 +438,7 @@ def run_steered_perspectives(
     include_baseline: bool = False,
     max_new_tokens: int = 145,
     manual_neurons: Optional[List[Dict[str, Any]]] = None,
-    model_id: str = DEFAULT_STEERING_MODEL,
+    model_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run local perspective generation and enforce Optic compliance guardrails."""
     clean_text = scrub_sensitive_keep_public(footprint_text).strip()
@@ -442,7 +450,7 @@ def run_steered_perspectives(
     clamped_skep = max(-2.0, min(2.0, float(skepticism)))
     clamped_k = max(0, min(4096, int(top_k)))
 
-    chosen_model = resolve_cached_model(model_id) or (model_id or DEFAULT_STEERING_MODEL)
+    chosen_model = resolve_cached_model(model_id) or model_id or default_model()
     resp = _POOL.request(
         {
             "cmd": "perspectives",
@@ -568,7 +576,7 @@ def audience_reads(sheet: str, lenses: Iterable[str], *, model_id: Optional[str]
         return {"ok": False, "available": False, "error": "Local model not set up. Run: hermes optic setup"}
     if not re.search(r"^(?:Problem|Good|Can be connected|Same username|Shipped work)", sheet, re.M):
         return {"ok": True, "reads": {}, "note": "Nothing substantive to react to."}  # no fluff
-    chosen_model = resolve_cached_model(model_id) or (model_id or DEFAULT_STEERING_MODEL)
+    chosen_model = resolve_cached_model(model_id) or model_id or default_model()
     resp = _POOL.request({"cmd": "reads", "facts": sheet, "lenses": [normalize_lens(l) for l in lenses]},
                          model_id=chosen_model, timeout=timeout)
     if not resp.get("ok"):
@@ -605,7 +613,7 @@ def _find_base_python() -> Optional[str]:
 
 def setup_local_model(model_id: Optional[str] = None, *, log=print) -> Dict[str, Any]:
     """Create Optic's own Python env with torch + transformers, download the model and calibrate it once."""
-    model_id = model_id or DEFAULT_STEERING_MODEL
+    model_id = model_id or default_model()
     py = resolve_steering_python()
     if not py:
         base = _find_base_python()

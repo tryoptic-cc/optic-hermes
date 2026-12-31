@@ -83,6 +83,8 @@ Not a background check service, not legal advice, and it never predicts visa out
 
 ## Install
 
+Optic needs Hermes 1.1.0 or later. Run `hermes update` if yours is older.
+
 ```bash
 hermes plugins install https://github.com/tryoptic-cc/optic-hermes
 hermes plugins enable optic
@@ -98,11 +100,12 @@ Settings: `default_region` (`india`, `us`, `global`) tunes slang so harmless ban
 ## Develop
 
 ```bash
-pip install -r requirements-dev.txt
+git clone --depth 1 --branch v1.1.2 https://github.com/NousResearch/hermes-agent ../hermes-agent
+pip install -r requirements-dev.txt -e ../hermes-agent
 pytest tests/          # no test touches the real network
 ```
 
-GitHub runs them on Windows, macOS and Linux for every pull request.
+`tests/test_real_hermes.py` starts a real Hermes in a throwaway folder, so it takes a few minutes. GitHub runs everything on Windows, macOS and Linux for every pull request, and checks the plugin against the Hermes catalog rules (`hermes plugins validate . --require-sdk`).
 
 Code map: `backend/runner.py` is the engine. `harvester.py` reads local context, `identity.py` holds the saved profile, `sources.py` covers public sources, and `ontology.py` is the footprint graph (claims, accounts and the links between them). `readout.py` writes what you read, and `steering.py` / `steering_worker.py` handle first impressions. `pipeline.py` provides the offline guard and the purge receipt.
 

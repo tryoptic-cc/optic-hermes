@@ -14,22 +14,23 @@ concurrency:
 
 jobs:
   tests:
-    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    name: ${{ matrix.os }}, Hermes ${{ matrix.hermes }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25  # tests/test_real_hermes.py starts Hermes several times
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
-        python: ["3.11", "3.14"]  # oldest and newest Python that Hermes runs on
+        hermes: ["1.1.0", "1.1.2"]  # the oldest that Optic works with (requires_hermes in plugin.yaml), and the newest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.14"  # the only one these Hermes versions support
           cache: pip
           cache-dependency-path: requirements-dev.txt
-      - run: python -m pip install -r requirements-dev.txt
+      - run: git clone --quiet --depth 1 --branch v${{ matrix.hermes }} https://github.com/NousResearch/hermes-agent ../hermes-agent  # Hermes only installs from its source
+      - run: python -m pip install -r requirements-dev.txt -e ../hermes-agent
       - run: python -m pytest tests/ -q
 
   no-packages:
@@ -41,8 +42,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - run: python -m pip install pytest
+      - run: git clone --quiet --depth 1 --branch v1.1.2 https://github.com/NousResearch/hermes-agent ../hermes-agent  # Hermes only installs from its source
+      - run: python -m pip install pytest -e ../hermes-agent
       - run: python -m pytest tests/ -q
+
+  catalog-rules:
+    name: Hermes catalog rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: git clone --quiet --depth 1 --branch v1.1.2 https://github.com/NousResearch/hermes-agent ../hermes-agent  # Hermes only installs from its source
+      - run: python -m pip install -e ../hermes-agent
+      - run: hermes plugins manifest . --check
+      - run: hermes plugins validate . --require-sdk --install-deps
 
   panel:
     name: Desktop panel syntax

@@ -414,9 +414,6 @@ const OX_CSS = `
 #optic-ox .ox-review table { border-collapse: collapse; width: 100%; }
 #optic-ox .ox-review th { width: 1%; padding: 1px 12px 1px 0; color: var(--ox-dim); font-weight: normal; text-align: left; white-space: nowrap; vertical-align: top; }
 #optic-ox .ox-review td { padding: 1px 0; }
-#optic-ox .ox-drop { position: relative; }
-#optic-ox .ox-drop.is-over { outline: 2px dashed var(--ox-rust); outline-offset: 2px; }
-#optic-ox .ox-drop-hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 225, 0.92); font-weight: bold; pointer-events: none; }
 #optic-ox .ox-note { line-height: 15px; }
 #optic-ox .ox-note.is-err { color: #a00000; }
 #optic-ox .ox-pending { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; background: var(--ox-tip); border: 1px solid #000; }
@@ -1446,13 +1443,12 @@ function AccountsEditor({ idPrefix, rows, onAdd, onRemove, hasEmail, checkBreach
   )
 }
 
-/* ── Folders: Browse… (the system picker), drag from Finder, or type ──── */
-function FoldersEditor({ idPrefix, roots, extraSet, onAddPaths, onRemove, defaultPath, listHeight = 104, footer }) {
+/* ── Folders: Browse… (Hermes’ folder picker) or type a path ──────────── */
+function FoldersEditor({ idPrefix, roots, extraSet, onAddPaths, onRemove, pickFolder, listHeight = 104, footer }) {
   const [text, setText] = useState('')
   const [msg, setMsg] = useState(null)
-  const [over, setOver] = useState(false)
   const [busy, setBusy] = useState(false)
-  const browseOk = canPickFolders()
+  const browseOk = Boolean(pickFolder)
 
   async function add(paths, typed) {
     const list = paths.map(p => String(p || '').trim()).filter(Boolean)
@@ -1476,79 +1472,54 @@ function FoldersEditor({ idPrefix, roots, extraSet, onAddPaths, onRemove, defaul
 
   async function browse() {
     try {
-      const picked = await pickFolders(defaultPath)
-      if (picked.length) await add(picked, false)
+      const picked = await pickFolder()
+      if (picked) await add([picked], false)
     } catch (e) {
-      setMsg({ ok: false, text: `Couldn’t open the folder picker: ${errText(e)}` })
+      setMsg({ ok: false, text: errText(e) })
     }
   }
 
   return h(
     'div',
     { className: 'ox-stack' },
-    h(
-      'div',
-      {
-        className: `ox-drop${over ? ' is-over' : ''}`,
-        onDragOver: e => {
-          if (!draggingFiles(e)) return
-          e.preventDefault()
-          e.stopPropagation()
-          e.dataTransfer.dropEffect = 'copy'
-          if (!over) setOver(true)
-        },
-        onDragLeave: e => {
-          if (!e.currentTarget.contains(e.relatedTarget)) setOver(false)
-        },
-        onDrop: e => {
-          if (!draggingFiles(e)) return
-          e.preventDefault()
-          e.stopPropagation()
-          setOver(false)
-          const paths = droppedPaths(e.dataTransfer)
-          if (paths.length) add(paths, false)
-          else setMsg({ ok: false, text: 'Couldn’t read where that folder is. Use Browse… or type its path.' })
+    h(ListView, {
+      label: 'Folders read offline',
+      maxHeight: listHeight,
+      empty: 'No folders yet.',
+      columns: [
+        { key: 'label', label: 'Folder', width: 140 },
+        { key: 'path', label: 'Path', title: r => r.path, render: r => h('span', { className: 'ox-mono' }, tildePath(r.path)) },
+        {
+          key: 'act',
+          label: '',
+          width: 66,
+          render: r =>
+            extraSet.has(r.path)
+              ? h(
+                  Btn,
+                  {
+                    small: true,
+                    label: `Remove ${r.label}`,
+                    onClick: async () => {
+                      const err = await onRemove(r.path)
+                      setMsg(err ? { ok: false, text: err } : { ok: true, text: `Removed ${baseName(r.path)}.` })
+                    }
+                  },
+                  'Remove'
+                )
+              : null
         }
-      },
-      h(ListView, {
-        label: 'Folders read offline',
-        maxHeight: listHeight,
-        empty: 'No folders yet.',
-        columns: [
-          { key: 'label', label: 'Folder', width: 140 },
-          { key: 'path', label: 'Path', title: r => r.path, render: r => h('span', { className: 'ox-mono' }, tildePath(r.path)) },
-          {
-            key: 'act',
-            label: '',
-            width: 66,
-            render: r =>
-              extraSet.has(r.path)
-                ? h(
-                    Btn,
-                    {
-                      small: true,
-                      label: `Remove ${r.label}`,
-                      onClick: async () => {
-                        const err = await onRemove(r.path)
-                        setMsg(err ? { ok: false, text: err } : { ok: true, text: `Removed ${baseName(r.path)}.` })
-                      }
-                    },
-                    'Remove'
-                  )
-                : null
-          }
-        ],
-        rows: (roots || []).map(r => ({ key: r.path, label: r.label, path: r.path }))
-      }),
-      over ? h('div', { className: 'ox-drop-hint' }, 'Drop folders to add them') : null
-    ),
+      ],
+      rows: (roots || []).map(r => ({ key: r.path, label: r.label, path: r.path }))
+    }),
     h(
       'div',
-      { className: 'ox-row', style: { flexWrap: 'nowrap' } },
-      browseOk ? h(Btn, { onClick: browse, disabled: busy, title: 'Or drag folders here' }, 'Browse…') : null,
+      { className: 'ox-row' },
+      browseOk ? h(Btn, { onClick: browse, disabled: busy, title: 'Choose a folder' }, 'Browse…') : null,
       h('input', {
         id: `${idPrefix}-folder-path`,
         className: 'ox-input',
+        style: { flex: '1 1 150px' }, // on a narrow window it gets its own line
         'aria-label': 'Folder path',
         value: text,
         onChange: e => setText(e.target.value),
@@ -2176,34 +2147,17 @@ function errText(e) {
   return (detail ? detail[1] : m).replace(/^Error:\s*/, '')
 }
 
-/* Hermes Desktop's own bridge: the native folder picker and real paths for dropped folders. */
-function desktopBridge() {
-  return (typeof window !== 'undefined' && window.hermesDesktop) || null
-}
-function canPickFolders() {
-  const d = desktopBridge()
-  return Boolean(d && typeof d.selectPaths === 'function')
-}
-async function pickFolders(defaultPath) {
-  const picked = await desktopBridge().selectPaths({
-    title: 'Choose folders for Optic to read',
-    directories: true,
-    multiple: true,
-    defaultPath: defaultPath || undefined
-  })
-  return Array.isArray(picked) ? picked.filter(Boolean) : []
-}
-function droppedPaths(dataTransfer) {
-  const d = desktopBridge()
-  return Array.from((dataTransfer && dataTransfer.files) || [])
-    .map(f => {
-      try {
-        return (d && typeof d.getPathForFile === 'function' ? d.getPathForFile(f) : '') || f.path || ''
-      } catch {
-        return ''
-      }
-    })
-    .filter(Boolean)
+/* Ask for one folder with Hermes' own picker. Returns its path, or '' when the user cancels.
+   Hermes also lets this window open the folder. Only Optic's backend reads it, so that is given back at once. */
+async function requestFolderPath(files) {
+  const res = await files.requestFolder()
+  if (!res.ok) {
+    if (res.error === 'protected') throw new Error('Hermes keeps its own files in that folder. Choose a different one.')
+    throw new Error(`Couldn’t open the folder picker. Type the folder’s path instead.${res.message ? ` (${res.message})` : ''}`)
+  }
+  if (!res.folder) return ''
+  await files.release(res.folder.id)
+  return res.folder.path
 }
 function normalizeTypedPath(raw) {
   let p = String(raw || '').trim().replace(/^["']+|["']+$/g, '')
@@ -2219,7 +2173,6 @@ function normalizeTypedPath(raw) {
   return `~/${p.replace(/^\.[\\/]/, '')}`
 }
 const tildePath = p => String(p || '').replace(/^(?:\/private)?\/(?:Users|home)\/[^/]+(?=\/|$)|^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~')
-const draggingFiles = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files')
 
 async function dispatchHermesSession(title, promptText) {
   const profile = host.state.profile.get()
@@ -2409,7 +2362,7 @@ function SetupWizard({ s }) {
             extraSet: s.extraScopeSet,
             onAddPaths: s.addFolders,
             onRemove: s.onRemoveFolder,
-            defaultPath: s.folderStart,
+            pickFolder: s.pickFolder,
             listHeight: 108
           }),
           h(
@@ -2591,6 +2544,7 @@ function SetupWizard({ s }) {
 function OpticApp({ ctx }) {
   const qc = useQueryClient()
   const rest = ctx && typeof ctx.rest === 'function' ? ctx.rest : null
+  const pickFolder = ctx?.files ? () => requestFolderPath(ctx.files) : null
   const [setupRec] = useState(() => loadSetup())
 
   const [activeLensId, setActiveLensId] = useState(LENS_BY_ID[setupRec.lens] ? setupRec.lens : 'career')
@@ -2769,7 +2723,6 @@ function OpticApp({ ctx }) {
     ...savedWebsiteEntries.map(w => ({ key: `w:${w.url}`, kind: 'website', site: 'Website', value: w.url, from: sourceLabel(w.source), removable: true })),
     ...extraEmails.map(e => ({ key: `e:${e}`, kind: 'email', site: 'Email', value: e, from: 'This session', removable: true }))
   ]
-  const folderStart = (roots.find(r => /documents/i.test(String(r.label || ''))) || {}).path || ''
 
   const activeAudienceRead =
     (effectiveJob?.steeredPerspectives?.perspectives && effectiveJob.steeredPerspectives.perspectives[activeLensId]) ||
@@ -2891,7 +2844,7 @@ function OpticApp({ ctx }) {
 
   async function addFoldersFromMenu() {
     setSubView('privacy')
-    if (!canPickFolders()) {
+    if (!pickFolder) {
       setTimeout(() => {
         const el = document.getElementById('ox-p-folder-path')
         if (el) el.focus()
@@ -2899,11 +2852,11 @@ function OpticApp({ ctx }) {
       return
     }
     try {
-      const picked = await pickFolders(folderStart)
-      if (!picked.length) return
-      const res = await addScopePaths(picked)
+      const picked = await pickFolder()
+      if (!picked) return
+      const res = await addScopePaths([picked])
       if (res.failed.length) setErrorMsg(res.failed.join(' '))
-      else setNotice(res.added.length === 1 ? `Added ${baseName(res.added[0])}.` : `Added ${res.added.length} folders.`)
+      else setNotice(`Added ${baseName(picked)}.`)
     } catch (e) {
       setErrorMsg(errText(e))
     }
@@ -3015,9 +2968,8 @@ function OpticApp({ ctx }) {
 
   async function copyToClipboard(text, label) {
     try {
-      const d = desktopBridge()
-      if (d && typeof d.writeClipboard === 'function') await d.writeClipboard(String(text))
-      else await navigator.clipboard.writeText(text)
+      const copied = ctx?.os ? await ctx.os.writeClipboard(String(text)) : false
+      if (!copied) await navigator.clipboard.writeText(text)
       setNotice(`Copied ${label}.`)
     } catch {
       setErrorMsg(`Could not copy ${label}.`)
@@ -3635,7 +3587,7 @@ function OpticApp({ ctx }) {
             extraSet: extraScopeSet,
             onAddPaths: addScopePaths,
             onRemove: removeScopePath,
-            defaultPath: folderStart,
+            pickFolder,
             listHeight: 140,
             footer: h('p', { className: 'ox-dim' }, 'Add folders with your resume, LinkedIn export or social archives.')
           })
@@ -3760,7 +3712,7 @@ function OpticApp({ ctx }) {
           scope,
           roots,
           extraScopeSet,
-          folderStart,
+          pickFolder,
           addFolders: addScopePaths,
           onRemoveFolder: removeScopePath,
           goalSuggestion: lensPicked ? scope?.inferredSignals?.[activeLensId] || '' : '',

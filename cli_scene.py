@@ -1029,13 +1029,22 @@ def _hub_probe(hub: Optional[Path], model_id: str) -> Optional[Callable[[], Tupl
     return probe
 
 
-def run_setup(steer: Any, model_id: Optional[str] = None) -> bool:
-    """`hermes optic setup`: the scene on a terminal, the old plain lines anywhere else."""
+def run_setup(steer: Any, model_id: Optional[str] = None, *, say: Callable[[str], Any] = print,
+              work: Callable[[Callable[[], Any]], Any] = lambda job: job()) -> bool:
+    """`hermes optic setup`: the scene on a terminal, plain lines anywhere else.
+
+    `say` prints a line. `work` runs the job and returns its result; the command passes one that Ctrl-C can stop."""
+    def attempt(log: Callable[[str], Any]) -> Dict[str, Any]:
+        try:
+            return steer.setup_local_model(model_id, log=log) or {}
+        except Exception as e:  # a failed pip or venv step
+            return {"ok": False, "error": str(e)}
+
     if not scene_ok():
-        res = steer.setup_local_model(model_id)
-        print("Local model ready." if res.get("ok") else f"Setup failed: {res.get('error')}")
+        res = work(lambda: attempt(say))
+        say("Local model ready." if res.get("ok") else f"Setup failed: {res.get('error')}")
         return bool(res.get("ok"))
-    default = getattr(steer, "DEFAULT_STEERING_MODEL", "")
+    default = steer.default_model()
     target = model_id or default
     try:
         hub = steer._hf_hub_dir()
@@ -1047,23 +1056,12 @@ def run_setup(steer: Any, model_id: Optional[str] = None) -> bool:
         label, total, is_model = _step_for(str(msg), bool(model_id) and model_id != default)
         status.step(label, total, _hub_probe(hub, target) if is_model else None)
 
-    res: Dict[str, Any] = {}
-    try:
-        with Theatre(status):
-            try:
-                res = steer.setup_local_model(model_id, log=log) or {}
-            except Exception as e:  # a failed pip or venv step
-                res = {"ok": False, "error": str(e)}
-            ok = bool(res.get("ok"))
-            status.finish(ok, "Local model ready" if ok else "Setup failed")
-    except KeyboardInterrupt:
-        print("Stopped. Run it again to pick up where it left off.")
-        return False
-    if res.get("ok"):
-        print("Local model ready.")
-        return True
-    print(f"Setup failed: {res.get('error')}")
-    return False
+    with Theatre(status):
+        res = work(lambda: attempt(log))
+        ok = bool(res.get("ok"))
+        status.finish(ok, "Local model ready" if ok else "Setup failed")
+    say("Local model ready." if ok else f"Setup failed: {res.get('error')}")
+    return ok
 
 
 def with_scene(label: str, work: Callable[[], Any], *, enabled: bool = True) -> Any:
@@ -1086,7 +1084,9 @@ def _demo(argv: Sequence[str]) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="optic-scene-"))
 
     class _Steer:
-        DEFAULT_STEERING_MODEL = "demo/model"
+        @staticmethod
+        def default_model() -> str:
+            return "demo/model"
 
         @staticmethod
         def _hf_hub_dir() -> Path:

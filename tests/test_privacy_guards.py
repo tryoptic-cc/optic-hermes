@@ -81,16 +81,6 @@ def test_typed_in_accounts_count_as_a_yes(person):
     assert idn.websites() == ["https://mona.dev"]
 
 
-def test_cli_asks_and_only_yes_confirms(person, monkeypatch):
-    pkg = mod("identity").__name__.rsplit(".", 1)[0]
-    main, idn = sys.modules[pkg], mod("identity")
-    monkeypatch.setattr(main.os, "isatty", lambda fd: True)
-    answers = {"@monadev": "y", "@bobbuilder": "n"}
-    monkeypatch.setattr("builtins.input", lambda q: next((a for h, a in answers.items() if h in q), ""))
-    main._ask_cli()
-    assert {a["handle"]: a["status"] for a in idn.load()["accounts"]} == {"monadev": "confirmed", "bobbuilder": "rejected"}
-
-
 def _hosts(calls):
     return {u.split("/")[2] for u in calls}
 

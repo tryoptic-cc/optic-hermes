@@ -21,6 +21,7 @@ from .. import identity as prof
 from .. import steering as steer
 from ..analyzer import render_markdown_dossier
 from ..harvester import harvest_hermes_scope
+from ..host import current
 from ..lenses import EXPORT_GUIDES, LENSES
 from ..schemas import COMPLIANCE_NOTICE, normalize_lens
 from ..storage import list_reports, list_sessions, load_report, wipe_all_data
@@ -196,7 +197,7 @@ def post_start_job(body: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[
     try:
         job = start_zero_input_job(
             lenses=_lenses(p.get("lenses")),
-            region=str(p.get("region") or "global"),
+            region=str(p.get("region") or current().region),
             age_18_affirmed=bool(p.get("age_18_affirmed", False)),
             first_party_consent=bool(p.get("first_party_consent", False)),
             extra_handles=p.get("handles"),
