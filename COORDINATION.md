@@ -28,13 +28,15 @@ Existing files (small hooks only; no renames and no reformatting):
 - `pipeline.py` — encrypted temp files, honest receipt, child-process offline guard
 - `detectors.py` — gitleaks / detect-secrets / optional GLiNER; separate wording for keys in local files and in public text
 - `scrubber.py` — card numbers and optional Presidio
+- `host.py` — the only place that reads what Hermes lends Optic (folders, settings, AI model). Nothing else may import Hermes except `__init__.py` and `cli.py`, through `hermes_sdk`
 - `harvester.py` — pypdf / python-docx before the stdlib fallback
 - `identity.py` — profile URLs for the extra username sites
 - `sources.py` — username search, headers, mf2, crt.sh, lookalikes, HIBP
 - `readout.py` — known-for line and remediation section
 - `backend/runner.py` — calls `integrations.enrich`, accepts `hibp_password`, and returns `draftCheck` from `/simulate`
 - `steering.py` — optional local backends
-- `__init__.py` — those fields in the compact tool result; `hermes optic setup` and `run` open the terminal scene
+- `audit.py` — those fields in the compact tool result
+- `cli.py` — `hermes optic setup` and `run` open the terminal scene
 - `desktop/plugin.js` — compact Windows 95 UI, setup wizard (with its animated pixel monitor), footprint map and remediation block
 - `plugin.yaml` — version 1.0.0
 
@@ -46,6 +48,7 @@ New files:
 - `backend/draft_check.py` and `tests/test_draft_check.py` (Test a Draft)
 - `cli_scene.py` and `tests/test_cli_scene.py` (the carpet scene for `hermes optic setup`; stdlib only, plain lines when not a terminal)
 - `desktop/preview/` (browser preview against the real backend)
+- `tests/test_hermes_connection.py` (Hermes' own test kit) and `tests/test_real_hermes.py` (Optic inside a real Hermes, in both plugin modes)
 - `requirements-dev.txt` (tests only; users get `python_dependencies` from `plugin.yaml`)
 - `THIRD_PARTY.md`
 - `AGENTS.md`

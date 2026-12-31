@@ -14,12 +14,13 @@ node_modules folder (set OPTIC_PREVIEW_NODE_MODULES, or it looks in ./node_modul
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import importlib
 import os
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parent
@@ -72,16 +73,11 @@ def build(force: bool = False) -> str:
 
 
 def _load_backend():
-    name = "optic_preview_pkg"
-    spec = importlib.util.spec_from_file_location(
-        name, str(PLUGIN_DIR / "__init__.py"), submodule_search_locations=[str(PLUGIN_DIR)]
-    )
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    from importlib import import_module
-
-    return import_module(f"{name}.backend.api")
+    # __init__.py is not run: it declares the plugin to Hermes, and the preview works without Hermes.
+    package = ModuleType("optic_preview_pkg")
+    package.__path__ = [str(PLUGIN_DIR)]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.backend.api")
 
 
 def make_app():

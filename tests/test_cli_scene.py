@@ -108,8 +108,6 @@ def test_no_terminal_means_the_old_plain_lines():
     calls = []
 
     class Steer:
-        DEFAULT_STEERING_MODEL = "a/b"
-
         @staticmethod
         def setup_local_model(model_id=None, **kw):
             calls.append((model_id, kw))
@@ -120,4 +118,4 @@ def test_no_terminal_means_the_old_plain_lines():
         assert cs.run_setup(Steer(), None) is True
         assert cs.with_scene("Reading your footprint", lambda: 42) == 42
     assert out.getvalue() == "Local model ready.\n"
-    assert calls == [(None, {})]
+    assert calls == [(None, {"log": print})]

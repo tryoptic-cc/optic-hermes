@@ -12,7 +12,7 @@ Enforces the exact three-phase privacy architecture across all requested lenses:
   PHASE 3  EXTERNAL  Only after verifying the purge receipt: query free, key-less
                      public sources (GitHub, Hacker News, Bluesky, Mastodon, Reddit,
                      Gravatar, Wayback, personal site, RDAP, opt-in XposedOrNot),
-                     optionally run host LLM (ctx.llm) on non-sensitive public
+                     optionally run Hermes' own model (services.llm) on non-sensitive public
                      identity + redacted graph structure, and optionally run local
                      tiny-Qwen neuron-tweaked perspectives across all 4 lenses.
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextvars import copy_context
 from typing import Any, Dict, Iterable, List, Optional
 
 from .. import detectors as det
@@ -31,6 +32,7 @@ from .. import readout as ro
 from ..analyzer import render_markdown_dossier, run_optic_analysis
 from ..consistency import scan_consistency
 from ..integrations.enrich import annotate_facts, attach_external, attach_local, stamp_report
+from ..host import current
 from ..harvester import _harvest_hermes_memory, harvest_hermes_scope
 from ..netutil import Fetcher, make_default_fetcher
 from ..pipeline import (
@@ -53,21 +55,27 @@ from ..storage import load_report, new_id, now_iso, save_report, save_session
 from .store import create_job, get_extra_scope_paths, update_job
 
 
-def _host_llm():
+def execute_zero_input_sweep(*, age_18_affirmed: bool = False, first_party_consent: bool = False,
+                             **options: Any) -> Dict[str, Any]:
+    """Run a complete audit; ``_sweep`` lists the options. Its working copies are cleared however it ends."""
+    if age_18_affirmed is not True or first_party_consent is not True:
+        raise ValueError(
+            "Optic requires age_18_affirmed=true and first_party_consent=true (strictly 18+ self-audit only)."
+        )
+    ws = LocalWorkspace(new_id("run"))
     try:
-        from agent.plugin_llm import PluginLlm
-        return PluginLlm(plugin_id="optic")
-    except Exception:
-        return None
+        return _sweep(ws, **options)
+    finally:
+        if not ws.purged:
+            ws.purge()
 
 
-def execute_zero_input_sweep(
+def _sweep(
+    ws: LocalWorkspace,
     *,
     job_id: Optional[str] = None,
     lenses: Optional[List[str]] = None,
     region: str = "global",
-    age_18_affirmed: bool = False,
-    first_party_consent: bool = False,
     extra_handles: Any = None,
     extra_website: str = "",
     emails: Optional[Iterable[str]] = None,
@@ -85,12 +93,7 @@ def execute_zero_input_sweep(
     steering_mode: str = "hybrid",
     fetcher: Optional[Fetcher] = None,
 ) -> Dict[str, Any]:
-    """Run a complete zero-input three-phase multi-lens audit (sync or inside job thread)."""
-    if age_18_affirmed is not True or first_party_consent is not True:
-        raise ValueError(
-            "Optic requires age_18_affirmed=true and first_party_consent=true (strictly 18+ self-audit only)."
-        )
-
+    """The three phases, for every audience (sync or inside a job thread)."""
     norm_region = normalize_region(region)
     target_lenses = [normalize_lens(l) for l in (lenses or list(VALID_LENSES))]
     t0 = time.monotonic()
@@ -105,6 +108,7 @@ def execute_zero_input_sweep(
     }
 
     def emit(code: str, status: str, detail: str, progress: int, phase_label: str) -> None:
+        current().check()
         trace.append({
             "step": len(trace) + 1,
             "code": code,
@@ -123,8 +127,6 @@ def execute_zero_input_sweep(
         "Step 1: Local Read (Offline)",
     )
 
-    run_id = new_id("run")
-    ws = LocalWorkspace(run_id)
     scrub_telemetry_list: List[Dict[str, Any]] = []
     local_reports_by_lens: Dict[str, Dict[str, Any]] = {}
     local_report_ids: Dict[str, str] = {}
@@ -355,7 +357,7 @@ def execute_zero_input_sweep(
         "links": [l["url"] for l in pub_inv.get("links") or []],
     }
     local_res = LocalResult(
-        run_id=run_id,
+        run_id=ws.run_id,
         lens=primary_lens,
         region=norm_region,
         intended_signal=primary_signal,
@@ -558,7 +560,7 @@ def execute_zero_input_sweep(
         pub_inv = _only_mine(onto.extract_public_inventory(graph))
         all_findings = onto.graph_to_findings(graph)
 
-        client = llm_client if llm_client is not None else (_host_llm() if use_llm else None)
+        client = (llm_client or current().llm) if use_llm else None
         llm_active = bool(use_llm and client is not None)
         snippets_for_llm = (
             onto.for_external_model(graph, self_name=(self_names or [None])[0], include_public_identity=True)
@@ -795,7 +797,7 @@ def start_zero_input_job(
         except Exception as exc:
             update_job(job_id, status="failed", phase="ERROR", error=f"{type(exc).__name__}: {exc}")
 
-    thread = threading.Thread(target=_worker, name=f"optic-job-{job_id}", daemon=True)
+    thread = threading.Thread(target=copy_context().run, args=(_worker,), name=f"optic-job-{job_id}", daemon=True)
     thread.start()
     return job
 

@@ -27,6 +27,7 @@ async function rest(path, init = {}) {
 }
 
 const slots = []
+// No `files` or `os` here: a browser has no Hermes folder picker, so the panel asks for a typed path instead.
 plugin.register({ register: s => slots.push(s), rest })
 const page = slots.find(s => s.area === 'routes')
 const nav = slots.filter(s => s.area === 'sidebar-nav')

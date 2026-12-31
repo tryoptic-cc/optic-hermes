@@ -66,88 +66,33 @@ def test_public_urls_strip_tokens_and_skip_private_hosts():
 
 
 
-def test_hermes_plugin_llm_complete_structured_signature():
-    an = mod("analyzer")
-    captured: Dict[str, Any] = {}
+def test_hermes_model_answer_becomes_the_report():
+    from hermes_sdk import Completion
+    from hermes_sdk.testing import FakeLlm
 
-    class FakeResult:
-        model = "test-hermes-model"
-        parsed = {
-            "inferredSummary": "Clear distributed systems proof with minor commit-email friction.",
-            "primaryAccessRisk": "Public commit email exposure on GitHub.",
-            "categoryScores": {
-                "narrativeClarity": 84,
-                "crossSourceConsistency": 90,
-                "policyRiskExposure": 88,
-                "privacyResidueHygiene": 70,
-            },
-            "evidenceCards": [
-                {
-                    "id": "ev-1",
-                    "platform": "GitHub",
-                    "excerpt": "Public commit carries masked email",
-                    "inferenceNote": "Scrapers harvest public commit emails.",
-                    "verdict": "Gradual Review / Archive",
-                }
-            ],
-            "hygieneChecklist": [
-                {
-                    "id": "hyg-1",
-                    "title": "Switch git config to GitHub no-reply email",
-                    "rationale": "Prevents future email exposure.",
-                    "priority": "medium",
-                }
-            ],
-            "signalUpgrades": [
-                {
-                    "id": "upg-1",
-                    "title": "Pin flagship Rust repository",
-                    "rationale": "Reinforces distributed systems positioning.",
-                    "priority": "medium",
-                }
-            ],
-        }
-        text = json.dumps(parsed)
-
-    class RealShapePluginLlm:
-        """Matches agent.plugin_llm.PluginLlm.complete_structured exact keyword-only signature."""
-
-        def complete_structured(
-            self,
-            *,
-            instructions: str,
-            input: Sequence[Any],
-            json_schema: Optional[Any] = None,
-            json_mode: bool = False,
-            schema_name: Optional[str] = None,
-            system_prompt: Optional[str] = None,
-            temperature: Optional[float] = None,
-            max_tokens: Optional[int] = None,
-            purpose: Optional[str] = None,
-        ):
-            captured["instructions"] = instructions
-            captured["input"] = list(input)
-            captured["json_schema"] = json_schema
-            captured["json_mode"] = json_mode
-            captured["schema_name"] = schema_name
-            captured["system_prompt"] = system_prompt
-            captured["purpose"] = purpose
-            return FakeResult()
-
-    out = an.run_optic_analysis(
+    answer = {
+        "inferredSummary": "Clear distributed systems proof with minor commit-email friction.",
+        "primaryAccessRisk": "Public commit email exposure on GitHub.",
+        "categoryScores": {"narrativeClarity": 84, "crossSourceConsistency": 90, "policyRiskExposure": 88, "privacyResidueHygiene": 70},
+        "evidenceCards": [{"id": "ev-1", "platform": "GitHub", "excerpt": "Public commit carries masked email",
+                           "inferenceNote": "Scrapers harvest public commit emails.", "verdict": "Gradual Review / Archive"}],
+        "hygieneChecklist": [{"id": "hyg-1", "title": "Switch git config to GitHub no-reply email",
+                              "rationale": "Prevents future email exposure.", "priority": "medium"}],
+        "signalUpgrades": [{"id": "upg-1", "title": "Pin flagship Rust repository",
+                            "rationale": "Reinforces distributed systems positioning.", "priority": "medium"}],
+    }
+    llm = FakeLlm(structured=lambda **_: Completion(json.dumps(answer), "test-hermes-model", answer))
+    out = mod("analyzer").run_optic_analysis(
         lens="career",
         region="global",
         intended_signal="A focused distributed systems engineer",
         scrubbed_snippets=[{"id": "1", "platform": "Public Handles", "text": "Public handles: GitHub:@janedoe"}],
-        llm_client=RealShapePluginLlm(),
+        llm_client=llm,
         use_llm=True,
     )
     assert out["engine"] == "hermes-llm:test-hermes-model"
-    assert captured["json_mode"] is True
-    assert captured["schema_name"] == "InferenceReport"
-    assert captured["input"][0]["type"] == "text"
-    assert "@janedoe" in captured["input"][0]["text"]
     assert out["report"]["categoryScores"]["narrativeClarity"] == 84
+    assert "@janedoe" in str(llm.calls)
 
 
 def test_sqlite_store_migrates_old_v03_schema():
@@ -344,19 +289,10 @@ def test_phase3_runner_never_sends_raw_consistency_lines_to_external_llm(tmp_pat
         encoding="utf-8",
     )
 
-    captured = []
+    from hermes_sdk import Completion
+    from hermes_sdk.testing import FakeLlm
 
-    class SpyLlm:
-        def complete_structured(self, *, instructions, input, **kw):
-            captured.append(input)
-
-            class R:
-                model = "spy"
-                parsed = None
-                text = ""
-
-            return R()
-
+    llm = FakeLlm(structured=lambda **_: Completion("", "spy"))
     fake_fetcher = nu.Fetcher(transport=lambda *a: (404, {}, b"{}"), sleep=lambda s: None, min_interval=0, host_check=lambda h: True)
     runner.execute_zero_input_sweep(
         lenses=["career"],
@@ -365,12 +301,12 @@ def test_phase3_runner_never_sends_raw_consistency_lines_to_external_llm(tmp_pat
         first_party_consent=True,
         probe_public_urls=True,
         use_llm=True,
-        llm_client=SpyLlm(),
+        llm_client=llm,
         use_steering=False,
         fetcher=fake_fetcher,
     )
-    assert captured, "Expected external LLM to be called"
-    sent_blob = json.dumps(captured)
+    assert llm.calls, "Expected external LLM to be called"
+    sent_blob = str(llm.calls)
     assert "raw.leak@corp.internal" not in sent_blob
     assert "rawLine" not in sent_blob
 

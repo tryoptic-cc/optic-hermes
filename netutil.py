@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from .host import current
+
 USER_AGENT = "OpticSelfAudit/0.4 (+first-party, logged-out, read-only self-audit)"
 
 # status values
@@ -198,6 +200,7 @@ class Fetcher:
         self._sleep = sleep
         self._host_check = host_check
         self._offline = offline
+        self._host = current()
         self._last_hit: Dict[str, float] = {}
         self._lock = threading.Lock()
         self._robots: Dict[str, Optional[urllib.robotparser.RobotFileParser]] = {}
@@ -293,6 +296,7 @@ class Fetcher:
     def _send(self, url: str, headers: Dict[str, str], max_bytes: int, respect_robots: bool):
         """One request, following redirects by hand. Returns (code, headers, body), or a refusal."""
         for _ in range(MAX_REDIRECTS + 1):
+            self._host.check()
             code, hdrs, body = self._transport(url, headers, self._timeout, max_bytes)
             target = hdrs.get("location")
             if code not in _REDIRECT_CODES or not target:

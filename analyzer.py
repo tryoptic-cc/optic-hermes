@@ -7,14 +7,13 @@ Combines:
 3. Regional Cultural Calibration (India/Hinglish, U.S., Global).
 4. Post-generation UPL/FCRA/anti-mass-deletion guardrail validator.
 
-Uses Hermes Agent's host-owned ``ctx.llm.complete_structured()`` when enabled
+Uses Hermes' own model (``services.llm.structured()``) when enabled
 and available, with a deterministic, grounded local fallback when offline or
 disabled.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -582,7 +581,7 @@ def run_optic_analysis(
     llm_note: Optional[str] = None
     report: Optional[InferenceReport] = None
 
-    if use_llm and llm_client is not None and hasattr(llm_client, "complete_structured"):
+    if use_llm and llm_client is not None:
         sys_prompt, usr_prompt = build_inference_prompt(
             lens=norm_lens,
             region=norm_region,
@@ -593,38 +592,19 @@ def run_optic_analysis(
             quick_text=quick_text,
         )
         try:
-            fn = llm_client.complete_structured
-            try:
-                params = inspect.signature(fn).parameters
-            except (TypeError, ValueError):
-                params = {}
-            if "instructions" in params and "input" in params:
-                # Native Hermes Agent PluginLlm.complete_structured() contract
-                res = fn(
-                    instructions=(
-                        f"Analyze the first-party footprint data through the {LENSES[norm_lens]['display_name']} lens "
-                        "and return ONLY valid JSON matching the InferenceReport schema."
-                    ),
-                    input=[{"type": "text", "text": usr_prompt}],
-                    system_prompt=sys_prompt,
-                    json_schema=_REPORT_JSON_SCHEMA,
-                    json_mode=True,
-                    schema_name="InferenceReport",
-                    temperature=0.2,
-                    max_tokens=2400,
-                    purpose=f"optic_inference_{norm_lens}",
-                )
-            else:
-                res = fn(
-                    prompt=usr_prompt,
-                    system=sys_prompt,
-                    response_format={"type": "json_schema", "json_schema": {"name": "InferenceReport", "schema": _REPORT_JSON_SCHEMA}},
-                    temperature=0.2,
-                    max_tokens=2400,
-                )
-            parsed = getattr(res, "parsed", None)
+            res = llm_client.structured(
+                f"Analyze the first-party footprint data through the {LENSES[norm_lens]['display_name']} lens "
+                "and return ONLY valid JSON matching the InferenceReport schema.",
+                [usr_prompt],
+                schema=_REPORT_JSON_SCHEMA,
+                system=sys_prompt,
+                temperature=0.2,
+                max_tokens=2400,
+                purpose=f"optic_inference_{norm_lens}",
+            )
+            parsed = res.data
             if not isinstance(parsed, dict):
-                raw_text = getattr(res, "text", "") or ""
+                raw_text = res.text or ""
                 # Attempt clean JSON extraction if provider wrapped in fences
                 m = re.search(r"\{.*\}", raw_text, flags=re.S)
                 if m:
@@ -637,7 +617,7 @@ def run_optic_analysis(
                     region=norm_region,
                     intended_signal=intended_signal,
                 )
-                engine_used = f"hermes-llm:{getattr(res, 'model', 'host')}"
+                engine_used = f"hermes-llm:{res.model or 'host'}"
         except Exception as exc:
             llm_note = f"Host LLM unavailable ({type(exc).__name__}); used deterministic local engine."
 

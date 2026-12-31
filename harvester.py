@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import identity as _prof
+from .host import current
 from .scrubber import PiiRedactor
 
 # Hard-blocked paths & filenames — NEVER read under any circumstances.
@@ -88,21 +89,10 @@ _SKIP_DOMAINS = (
 )
 
 
-def _get_hermes_home_path() -> Path:
-    env_home = os.environ.get("HERMES_HOME")
-    if env_home:
-        return Path(env_home).expanduser()
-    try:
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home())
-    except Exception:
-        return Path.home() / ".hermes"
-
-
 def default_allowed_roots() -> List[Dict[str, Any]]:
     """Return the default Hermes-scoped directories Optic is allowed to inspect."""
     home = Path.home()
-    hermes_home = _get_hermes_home_path()
+    hermes_home = current().home
     candidates = [
         ("Hermes Memory & Profile", hermes_home / "memories", "memory"),
         ("Antigravity Scratch Workspace", home / ".gemini" / "antigravity" / "scratch", "workspace"),
@@ -288,7 +278,7 @@ def _harvest_git_and_gh() -> Dict[str, Any]:
 
 def _harvest_hermes_memory() -> Dict[str, Any]:
     """Read Hermes Agent's own USER.md / MEMORY.md / SOUL.md (non-secret identity context)."""
-    hermes_home = _get_hermes_home_path()
+    hermes_home = current().home
     mem_dir = hermes_home / "memories"
     files_read: List[str] = []
     combined_chunks: List[str] = []

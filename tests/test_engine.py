@@ -292,48 +292,6 @@ def test_worker_cannot_be_hijacked_by_a_stdlib_named_file(tmp_path):
     assert out.returncode == 0 and str(d) not in out.stdout
 
 
-# ── surfaces ─────────────────────────────────────────────────────────────
-class Ctx:
-    def __init__(self):
-        self.tools, self.commands, self.cli, self.skills, self.prompts, self.llm = {}, {}, {}, {}, {}, None
-
-    def get_config(self, k, d=None):
-        return d
-
-    def register_tool(self, name, toolset, schema, handler, **kw):
-        self.tools[name] = handler
-
-    def register_command(self, name, handler, **kw):
-        self.commands[name] = handler
-
-    def register_cli_command(self, name, help, setup_fn, handler_fn=None, **kw):
-        self.cli[name] = setup_fn
-
-    def register_skill(self, name, path, **kw):
-        self.skills[name] = path
-
-    def register_system_prompt_section(self, id, content, **kw):
-        self.prompts[id] = content
-
-
-def test_four_tools_and_gate(person):
-    ctx = Ctx()
-    _pkg().register(ctx)
-    assert set(ctx.tools) == {"optic_audit", "optic_report", "optic_profile", "optic_forget"}
-    assert json.loads(ctx.tools["optic_audit"]({"offline": True}))["ok"] is False  # 18+ / self-only gate
-    assert json.loads(ctx.tools["optic_forget"]({}))["ok"] is False  # must confirm
-    out = json.loads(ctx.tools["optic_audit"]({"age_18_affirmed": True, "first_party_consent": True, "offline": True,
-                                               "lenses": ["career"]}))
-    assert out["ok"] and out["readouts"]["career"]["headline"]
-    rep = json.loads(ctx.tools["optic_report"]({"lens": "career"}))
-    assert rep["ok"] and "# How you read" in rep["markdown"]
-    assert "How you read" in ctx.commands["optic"]("")
-    prof = json.loads(ctx.tools["optic_profile"]({"action": "reject", "platform": "github", "handle": "bobbuilder"}))
-    assert any(a["handle"] == "bobbuilder" and a["status"] == "rejected" for a in prof["profile"]["accounts"])
-    assert json.loads(ctx.tools["optic_forget"]({"confirm": True}))["ok"]
-    assert mod("identity").load()["accounts"] == []
-
-
 def test_api_profile_and_job(person, monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient

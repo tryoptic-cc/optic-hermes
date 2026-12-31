@@ -8,6 +8,7 @@ repo: https://github.com/tryoptic-cc/optic-hermes
 sha: "0000000000000000000000000000000000000000"
 tier: community
 category: tools
+requires_hermes: ">=1.1.0"
 maintainer: axdd333
 capabilities:
   tools:
