@@ -277,9 +277,11 @@ def schedule_password_check(plan: Any, ctx: Any, add: Any) -> None:
     add("hibp:range", lambda pw=pw: pwned_password(ctx, pw))
 
 
-def schedule_domain_checks(ctx: Any, hostname: str, add: Any) -> None:
+def schedule_domain_checks(ctx: Any, hostname: str, add: Any, *, lookalikes: bool = False) -> None:
+    """``lookalikes`` opens domains that are not the user's, so it only runs in a wider search."""
     host = (hostname or "").strip(".").lower()
     if not host or "." not in host or host in ("localhost",):
         return
     add(f"crt:{host}", lambda hn=host: certificate_transparency(ctx, hn))
-    add(f"twist:{host}", lambda hn=host: lookalike_check(ctx, hn))
+    if lookalikes:
+        add(f"twist:{host}", lambda hn=host: lookalike_check(ctx, hn))

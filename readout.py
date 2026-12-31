@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from . import detectors as det
+from .identity import platform_label
 
 AUDIENCE = {
     "career": ("a recruiter", "Recruiter"),
@@ -160,7 +161,7 @@ def build(*, lens: str, intended_signal: str, findings: List[det.Finding], facts
         "connectable": chains,
         "improve": _improve(lens, intended_signal, facts, fixes),
         "unchecked": unchecked,
-        "possibleProfiles": [p for p in (possible_profiles or [])][:6],
+        "possibleProfiles": [p for p in (possible_profiles or [])][:12],
         "audienceRead": audience_read,
         # Visa forms (e.g. the U.S. DS-160) can ask for every social media identifier used in the last five years.
         # Optic lists what it knows so you can check it is complete; it never advises leaving anything out.
@@ -219,7 +220,9 @@ def to_markdown(report: Dict[str, Any]) -> str:
         lines += ["## Make your signal land"] + [f"- **{i['title']}.** {i['rationale']}" for i in r["improve"]] + [""]
     if r.get("possibleProfiles"):
         lines.append("## Are these you?")
-        lines += [f"- {p.get('platform')} {p.get('target')} {p.get('url', '')}".rstrip() for p in r["possibleProfiles"]]
+        for p in r["possibleProfiles"]:
+            url = p.get("url") or ""
+            lines.append(f"- {platform_label(str(p.get('platform') or ''))} {p.get('target')} {url if url != p.get('target') else ''}".rstrip())
         lines += ["", "Tell Optic yes or no and it will remember (`hermes optic profile`).", ""]
     if r.get("accountsToList"):
         lines.append("## Accounts you may need to list")

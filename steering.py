@@ -5,7 +5,7 @@ Runs completely offline once the tiny Qwen model weights are cached locally
 in Hermes Agent's own Python interpreter: if ``torch`` and ``transformers`` are
 not importable in-process, Optic launches ``steering_worker.py`` using a
 configured or auto-discovered local Python runtime (e.g.
-``$HERMES_HOME/plugin-data/optic/steering-venv/bin/python`` or
+``$HERMES_HOME/plugin-data/optic/steering-venv`` or
 ``OPTIC_STEERING_PYTHON``) and keeps the tiny model warm over stdio.
 
 Privacy boundary: ONLY non-sensitive public identifiers (handles, websites,
@@ -121,6 +121,12 @@ def build_footprint_prompt_text(
 
 
 _DEPS_CACHE: Dict[str, bool] = {}
+# Without this, each model process opens a console window over Hermes Desktop on Windows.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _venv_python(venv: Path) -> Path:
+    return venv / "Scripts" / "python.exe" if os.name == "nt" else venv / "bin" / "python"
 
 
 def _clean_worker_env() -> Dict[str, str]:
@@ -136,6 +142,7 @@ def _clean_worker_env() -> Dict[str, str]:
         if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")
     }
     env["TOKENIZERS_PARALLELISM"] = "false"
+    env["PYTHONUTF8"] = "1"  # the worker talks UTF-8 JSON; Windows pipes default to a legacy code page
     env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
     env["HF_HUB_DISABLE_XET"] = "1"
     return env
@@ -153,6 +160,7 @@ def _python_has_steering_deps(py_exe: str) -> bool:
             stderr=subprocess.DEVNULL,
             timeout=15,
             check=False,
+            creationflags=_NO_WINDOW,
             env=_clean_worker_env(),
         )
         ok = proc.returncode == 0
@@ -169,13 +177,13 @@ def resolve_steering_python() -> Optional[str]:
     if env_py:
         candidates.append(str(Path(env_py).expanduser()))
 
-    data_venv = get_optic_data_dir() / "steering-venv" / "bin" / "python"
+    data_venv = _venv_python(get_optic_data_dir() / "steering-venv")
     candidates.append(str(data_venv))
 
     # Also check global ~/.hermes/plugin-data/optic/steering-venv when running under isolated HERMES_HOME?
     # Only if OPTIC_STEERING_ALLOW_GLOBAL_VENV != "0" (off during offline unit tests if desired).
     if os.environ.get("OPTIC_STEERING_ALLOW_GLOBAL_VENV", "1") != "0":
-        global_venv = Path.home() / ".hermes" / "plugin-data" / "optic" / "steering-venv" / "bin" / "python"
+        global_venv = _venv_python(Path.home() / ".hermes" / "plugin-data" / "optic" / "steering-venv")
         if str(global_venv) not in candidates:
             candidates.append(str(global_venv))
 
@@ -268,7 +276,9 @@ class _WorkerPool:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             bufsize=1,
+            creationflags=_NO_WINDOW,
             env=env,
         )
         self._start_stderr_drain(proc)
@@ -575,15 +585,19 @@ def audience_reads(sheet: str, lenses: Iterable[str], *, model_id: Optional[str]
 # ── one-time setup: private Python env + model download (the only time Optic downloads a model) ──
 def _find_base_python() -> Optional[str]:
     import shutil
-    for name in ("python3.12", "python3.13", "python3.11", "python3"):
+    tries = [[name] for name in ("python3.12", "python3.13", "python3.11", "python3")]
+    if os.name == "nt":  # python.org installs are found through the py launcher, not as python3.12
+        tries = [["py", f"-3.{minor}"] for minor in (12, 13, 11, 10)] + [["python"]] + tries
+    for name, *flags in tries:
         exe = shutil.which(name)
         if not exe:
             continue
         try:
-            v = subprocess.run([exe, "-c", "import sys;print(sys.version_info[:2] >= (3, 10) and sys.version_info[:2] <= (3, 13))"],
-                               capture_output=True, text=True, timeout=10, env=_clean_worker_env())
-            if v.stdout.strip() == "True":
-                return exe
+            v = subprocess.run([exe, *flags, "-c", "import sys;print(sys.executable if (3, 10) <= sys.version_info[:2] <= (3, 13) else '')"],
+                               capture_output=True, text=True, encoding="utf-8", timeout=10, env=_clean_worker_env(),
+                               creationflags=_NO_WINDOW)
+            if v.returncode == 0 and v.stdout.strip():
+                return v.stdout.strip()
         except Exception:
             continue
     return None
@@ -596,11 +610,13 @@ def setup_local_model(model_id: Optional[str] = None, *, log=print) -> Dict[str,
     if not py:
         base = _find_base_python()
         if not base:
-            return {"ok": False, "error": "Need Python 3.10–3.13 to set up the local model (e.g. `brew install python@3.12`)."}
+            how = {"win32": "winget install Python.Python.3.12", "darwin": "brew install python@3.12"}.get(sys.platform)
+            return {"ok": False, "error": "Need Python 3.10–3.13 to set up the local model"
+                                          + (f" (e.g. `{how}`)." if how else ". Install it with your package manager.")}
         venv = get_optic_data_dir() / "steering-venv"
         log(f"Creating a private Python environment at {venv} …")
         subprocess.run([base, "-m", "venv", str(venv)], check=True, env=_clean_worker_env())
-        py = str(venv / "bin" / "python")
+        py = str(_venv_python(venv))
         log("Installing PyTorch and Transformers (about 1 GB, one time) …")
         subprocess.run([py, "-m", "pip", "install", "-q", "--upgrade", "pip"], check=True, env=_clean_worker_env())
         subprocess.run([py, "-m", "pip", "install", "-q", "torch", "transformers>=4.45", "safetensors"], check=True,
@@ -610,7 +626,7 @@ def setup_local_model(model_id: Optional[str] = None, *, log=print) -> Dict[str,
     cache_dir = get_optic_data_dir() / "steering_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run([py, str(_WORKER_SCRIPT), "--model", model_id, "--cache-dir", str(cache_dir), "--info"],
-                          capture_output=True, text=True, env=_clean_worker_env())
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=_clean_worker_env())
     if proc.returncode != 0:
         return {"ok": False, "error": (proc.stderr or proc.stdout)[-600:]}
     try:

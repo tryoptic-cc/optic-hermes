@@ -13,12 +13,15 @@ Everything here talks only to public, unauthenticated endpoints. Design goals:
 * **Safe.** Arbitrary-website fetches refuse non-http(s) schemes and any host
   that resolves to a private, loopback, link-local or reserved address
   (SSRF guard), and every response is size-capped.
+  Redirects are followed one hop at a time with the same check on every hop,
+  and again on the address actually connected to.
 * **Testable.** The network is behind an injectable ``transport`` callable.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -45,6 +48,8 @@ TIMEOUT = "timeout"
 ERROR = "error"
 
 DEFAULT_MAX_BYTES = 400_000
+MAX_REDIRECTS = 5
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
 DEFAULT_TTL_SECONDS = 6 * 3600
 
 # A transport takes (url, headers, timeout, max_bytes) and returns
@@ -76,10 +81,60 @@ class FetchResult:
             return None
 
 
+class PrivateAddressError(OSError):
+    """The host answered from an address that isn't on the public internet."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Hand 3xx answers back so ``Fetcher`` can check where they lead first."""
+
+    def redirect_request(self, *a: Any, **kw: Any) -> None:
+        return None
+
+
+def _connect_public(address: Any, *a: Any, **kw: Any) -> socket.socket:
+    """``create_connection`` that refuses a private peer, so DNS can't change its answer after the check."""
+    sock = socket.create_connection(address, *a, **kw)
+    if not is_public_address(sock.getpeername()[0]):
+        sock.close()
+        raise PrivateAddressError("host is not publicly routable")
+    return sock
+
+
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *a: Any, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self._create_connection = _connect_public
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *a: Any, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self._create_connection = _connect_public
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(_PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(_PublicHTTPSConnection, req)
+
+
+def _uses_proxy(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    proxies = urllib.request.getproxies()
+    return bool((proxies.get(parsed.scheme) or proxies.get("all")) and not urllib.request.proxy_bypass(parsed.netloc))
+
+
 def _default_transport(url: str, headers: Dict[str, str], timeout: float, max_bytes: int):
     req = urllib.request.Request(url, headers=headers, method="GET")
+    # Behind a proxy the peer is the proxy, often on a private address, and the proxy does the lookup.
+    handlers = [] if _uses_proxy(url) else [_PublicHTTPHandler(), _PublicHTTPSHandler()]
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.build_opener(_NoRedirect(), *handlers).open(req, timeout=timeout) as resp:
             body = resp.read(max_bytes)
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
             return getattr(resp, "status", 200), hdrs, body
@@ -92,6 +147,21 @@ def _default_transport(url: str, headers: Dict[str, str], timeout: float, max_by
         return exc.code, hdrs, body
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def is_public_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if ip.version == 6:  # an IPv4 address in an IPv6 wrapper is judged as that IPv4 address
+        inner = ip.ipv4_mapped or ip.sixtofour or (ipaddress.ip_address(int(ip) & 0xFFFFFFFF) if ip in _NAT64 else None)
+        if inner is not None:
+            ip = inner
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
 def is_public_host(host: str) -> bool:
     """True only if every address the host resolves to is publicly routable."""
     if not host:
@@ -100,23 +170,7 @@ def is_public_host(host: str) -> bool:
         infos = socket.getaddrinfo(host, None)
     except OSError:
         return False
-    if not infos:
-        return False
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            return False
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
-    return True
+    return bool(infos) and all(is_public_address(info[4][0]) for info in infos)
 
 
 class Fetcher:
@@ -222,7 +276,7 @@ class Fetcher:
         origin = f"{parsed.scheme}://{parsed.netloc}"
         if origin not in self._robots:
             rp = urllib.robotparser.RobotFileParser()
-            res = self.get(origin + "/robots.txt", cache=True, max_bytes=100_000, _skip_robots=True)
+            res = self.get(origin + "/robots.txt", cache=True, max_bytes=100_000, guard_ssrf=True, _skip_robots=True)
             if res.ok:
                 rp.parse(res.text().splitlines())
                 self._robots[origin] = rp
@@ -234,6 +288,26 @@ class Fetcher:
                 rp.disallow_all = True
         rp = self._robots[origin]
         return True if rp is None else rp.can_fetch(USER_AGENT, url)
+
+    # ── redirects ────────────────────────────────────────────────────────
+    def _send(self, url: str, headers: Dict[str, str], max_bytes: int, respect_robots: bool):
+        """One request, following redirects by hand. Returns (code, headers, body), or a refusal."""
+        for _ in range(MAX_REDIRECTS + 1):
+            code, hdrs, body = self._transport(url, headers, self._timeout, max_bytes)
+            target = hdrs.get("location")
+            if code not in _REDIRECT_CODES or not target:
+                return code, hdrs, body
+            url = urllib.parse.urljoin(url, target)
+            nxt = urllib.parse.urlparse(url)
+            if nxt.scheme not in ("http", "https") or not nxt.hostname:
+                return FetchResult(url, BLOCKED, detail="redirected to an unsupported address")
+            if not self._host_check(nxt.hostname):
+                return FetchResult(url, BLOCKED, detail="redirected to a host that is not publicly routable")
+            if respect_robots and not self.allowed_by_robots(url):
+                return FetchResult(url, BLOCKED, detail="disallowed by robots.txt")
+            self._pace(nxt.hostname)
+            self.stats["requests"] += 1
+        return FetchResult(url, ERROR, detail="too many redirects")
 
     # ── main entry ───────────────────────────────────────────────────────
     def get(
@@ -270,11 +344,17 @@ class Fetcher:
             self._pace(parsed.hostname)
             self.stats["requests"] += 1
             try:
-                code, hdrs, body = self._transport(url, headers, self._timeout, max_bytes)
+                answer = self._send(url, headers, max_bytes, respect_robots and not _skip_robots)
+                if isinstance(answer, FetchResult):
+                    answer.url = url
+                    return answer
+                code, hdrs, body = answer
             except (socket.timeout, TimeoutError):
                 last = FetchResult(url, TIMEOUT, detail="timed out")
             except urllib.error.URLError as exc:
                 reason = getattr(exc, "reason", exc)
+                if isinstance(reason, PrivateAddressError):
+                    return FetchResult(url, BLOCKED, detail=str(reason))
                 kind = TIMEOUT if isinstance(reason, (socket.timeout, TimeoutError)) else ERROR
                 last = FetchResult(url, kind, detail=type(reason).__name__)
             except Exception as exc:  # noqa: BLE001 - classify, never crash an audit

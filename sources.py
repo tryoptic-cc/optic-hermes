@@ -592,7 +592,9 @@ class SweepPlan:
     website_url: str = ""
     emails: List[str] = field(default_factory=list)
     check_breaches: bool = False
-    # Platforms to try the primary handle on as *unverified candidates*. Same name != same person.
+    # Off unless the user asks. Adds lookups beyond their confirmed accounts and website: the primary
+    # username on other sites (same name != same person) and domains that look like theirs.
+    wider_search: bool = False
     candidate_platforms: List[str] = field(default_factory=list)
     # Opt-in only. Never set from the CLI (shell history). Cleared after the sweep.
     hibp_password: str = ""
@@ -605,17 +607,19 @@ _HANDLE_SOURCES: Dict[str, Callable[[Ctx, str], SourceResult]] = {
 
 def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_workers: int = 6,
                 max_rounds: int = 2) -> Tuple[List[SourceResult], Dict[str, Any]]:
-    """Run all planned lookups concurrently, then follow links discovered along the way.
+    """Run all planned lookups concurrently.
 
-    Round 1 runs the planned sources. Round 2 chases accounts and websites that
-    round 1 *discovered* (e.g. a GitHub ``blog`` URL, ``rel=me`` links, Gravatar
-    accounts). Slow sources are abandoned at the deadline and reported as unavailable.
+    Only the planned accounts and website are looked up. Accounts and websites they
+    link to are returned as ``discovered`` / ``websiteCandidate`` for the user to
+    confirm, and are never opened here. Round 2 looks up public records about the
+    planned ones (web archive, domain registration). Slow sources are abandoned at
+    the deadline and reported as unavailable.
     """
     results: List[SourceResult] = []
     queued: set = set()
     t0 = time.monotonic()
 
-    def task_list(round_no: int, discovered: List[Dict[str, str]]) -> List[Tuple[str, Callable[[], SourceResult]]]:
+    def planned_tasks() -> List[Tuple[str, Callable[[], SourceResult]]]:
         tasks: List[Tuple[str, Callable[[], SourceResult]]] = []
 
         def add(key: str, fn: Callable[[], SourceResult]) -> None:
@@ -623,8 +627,7 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
                 queued.add(key)
                 tasks.append((key, fn))
 
-        entries = (plan.handles if round_no == 1 else []) + discovered
-        for h in entries:
+        for h in plan.handles:
             plat = (h.get("platform") or "").lower()
             handle = (h.get("handle") or "").strip().lstrip("@")
             if not handle:
@@ -634,28 +637,25 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
                 add(f"masto:{handle.lower()}", lambda hh=handle: mastodon(ctx, hh))
             elif plat in _HANDLE_SOURCES:
                 add(f"{plat}:{handle.lower()}", lambda p=plat, hh=handle: _HANDLE_SOURCES[p](ctx, hh))
-        if round_no == 1:
-            known = {(h.get("platform") or "").lower() for h in plan.handles}
-            primary = (plan.handles[0]["handle"] if plan.handles else "").lstrip("@")
-            for plat in plan.candidate_platforms:
-                if primary and plat not in known and plat in _HANDLE_SOURCES:
-                    add(f"cand:{plat}:{primary.lower()}", lambda p=plat, hh=primary: _mark_candidate(_HANDLE_SOURCES[p](ctx, hh)))
-            for em in plan.emails:
-                add(f"gravatar:{em.lower()}", lambda e=em: gravatar(ctx, e))
-                if plan.check_breaches:
-                    add(f"breach:{em.lower()}", lambda e=em: breaches(ctx, e))
-            if plan.website_url:
-                add(f"site:{plan.website_url}", lambda: website(ctx, plan.website_url))
-            try:
-                from .integrations.accounts import schedule_username_checks
-                from .integrations.public_extra import schedule_password_check
+        known = {(h.get("platform") or "").lower() for h in plan.handles}
+        primary = (plan.handles[0]["handle"] if plan.handles else "").lstrip("@")
+        for plat in plan.candidate_platforms if plan.wider_search else ():
+            if primary and plat not in known and plat in _HANDLE_SOURCES:
+                add(f"cand:{plat}:{primary.lower()}", lambda p=plat, hh=primary: _mark_candidate(_HANDLE_SOURCES[p](ctx, hh)))
+        for em in plan.emails:
+            add(f"gravatar:{em.lower()}", lambda e=em: gravatar(ctx, e))
+            if plan.check_breaches:
+                add(f"breach:{em.lower()}", lambda e=em: breaches(ctx, e))
+        if plan.website_url:
+            add(f"site:{plan.website_url}", lambda: website(ctx, plan.website_url))
+        try:
+            from .integrations.accounts import schedule_username_checks
+            from .integrations.public_extra import schedule_password_check
+            if plan.wider_search:
                 schedule_username_checks(plan, ctx, add)
-                schedule_password_check(plan, ctx, add)
-            except Exception:
-                pass
-        else:
-            for h in discovered:
-                pass
+            schedule_password_check(plan, ctx, add)
+        except Exception:
+            pass
         return tasks
 
     def run_batch(tasks):
@@ -677,23 +677,12 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
         ex.shutdown(wait=False, cancel_futures=True)
         return out
 
-    batch = run_batch(task_list(1, []))
+    batch = run_batch(planned_tasks())
     results += batch
-    for round_no in range(2, max_rounds + 1):
-        disc: List[Dict[str, str]] = []
-        extra_sites: List[str] = []
-        for res in batch:
-            disc += res.discovered
-            cand = res.meta.get("websiteCandidate")
-            if cand and not plan.website_url:
-                extra_sites.append(cand)
-        tasks = task_list(round_no, disc)
-        for url in extra_sites[:1]:
-            tasks.append((f"site:{url}", lambda u=url: website(ctx, u)))
-            queued.add(f"site:{url}")
-        # Archive + RDAP for every website we ended up looking at
-        sites = ([plan.website_url] if plan.website_url else []) + extra_sites[:1]
-        for u in sites:
+    for _round in range(2, max_rounds + 1):
+        tasks: List[Tuple[str, Callable[[], SourceResult]]] = []
+        # Archive + RDAP for the user's own website
+        for u in [plan.website_url] if plan.website_url else []:
             hostname = urllib.parse.urlparse(u if u.startswith("http") else "https://" + u).hostname or ""
             if hostname and f"wb:{hostname}" not in queued:
                 queued.add(f"wb:{hostname}")
@@ -709,7 +698,7 @@ def run_sources(plan: SweepPlan, ctx: Ctx, *, deadline_s: float = 45.0, max_work
                             queued.add(key)
                             tasks.append((key, fn))
 
-                    schedule_domain_checks(ctx, hostname, _add_domain)
+                    schedule_domain_checks(ctx, hostname, _add_domain, lookalikes=plan.wider_search)
                 except Exception:
                     pass
         for res in results:

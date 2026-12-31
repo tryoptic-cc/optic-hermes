@@ -72,6 +72,7 @@ def execute_zero_input_sweep(
     extra_website: str = "",
     emails: Optional[Iterable[str]] = None,
     check_breaches: bool = False,
+    wider_search: bool = False,
     hibp_password: Optional[str] = None,
     signal_overrides: Optional[Dict[str, str]] = None,
     probe_public_urls: bool = True,
@@ -135,39 +136,54 @@ def execute_zero_input_sweep(
         extra_roots = get_extra_scope_paths()
         harvest = harvest_hermes_scope(extra_roots=extra_roots)
         identity = dict(harvest.get("identity") or {})
-        # Accounts = found locally + saved in your profile + typed in now, minus anything you said isn't you.
+        # Accounts = typed in now + the ones you said yes to. Everything else found is a question.
         saved = prof.load()
         rejected = {(a["platform"], a["handle"].lower()) for a in saved["accounts"] if a["status"] == prof.REJECTED}
         handles_list: List[Dict[str, Any]] = []
-        candidates: List[Dict[str, Any]] = []
 
-        def _merge(h: Dict[str, Any], status: str, source: str, reason: str = "") -> None:
+        def _merge(h: Dict[str, Any], source: str, reason: str = "") -> None:
             p_ = prof.norm_platform(h.get("platform", ""))
             hh = prof.norm_handle(p_, h.get("handle", ""))
             if not hh or (p_, hh.lower()) in rejected:
                 return
-            target = handles_list if status == prof.CONFIRMED else candidates
-            if any(x["platform"] == p_ and x["handle"].lower() == hh.lower() for x in handles_list + candidates):
+            if any(x["platform"] == p_ and x["handle"].lower() == hh.lower() for x in handles_list):
                 return
-            target.append({"platform": p_, "handle": hh, "status": status, "source": source,
-                           "reason": reason or h.get("reason", "")})
+            handles_list.append({"platform": p_, "handle": hh, "status": prof.CONFIRMED, "source": source,
+                                 "reason": reason or h.get("reason", "")})
 
         for h in prof.parse_handles(extra_handles):
-            _merge(h, prof.CONFIRMED, "you", "You entered this.")
+            _merge(h, "you", "You entered this.")
         for a in saved["accounts"]:
             if a["status"] == prof.CONFIRMED:
-                _merge(a, prof.CONFIRMED, a.get("source", "profile"), a.get("reason", ""))
-        for h in identity.get("handles") or []:
-            _merge(h, prof.CONFIRMED, h.get("source", "local"), h.get("reason", ""))
-        for h in identity.get("candidateHandles") or []:
-            _merge(h, prof.CANDIDATE, h.get("source", "local"), h.get("reason", ""))
-        for a in saved["accounts"]:
-            if a["status"] == prof.CANDIDATE:
-                _merge(a, prof.CANDIDATE, a.get("source", "profile"), a.get("reason", ""))
+                _merge(a, a.get("source", "profile"), a.get("reason", ""))
+        questions = prof.open_questions(identity, saved)
+        confirmed_now = {(h["platform"], h["handle"].lower()) for h in handles_list}
+        candidates = [q for q in questions if q["platform"] != "website" and (q["platform"], q["handle"].lower()) not in confirmed_now]
+        own_file_handles = [h["handle"] for h in identity.get("handles") or []]
         identity["handles"] = handles_list
-        sites = ([extra_website.strip()] if extra_website.strip() else []) + [w["url"] for w in saved["websites"]] \
-            + list(identity.get("websites") or [])
-        identity["websites"] = list(dict.fromkeys(sites))[:5]
+        not_mine = {prof.website_key(w["url"]) for w in saved["websiteCandidates"] if w["status"] == prof.REJECTED}
+        sites: Dict[str, str] = {}
+        for u in ([extra_website.strip()] if extra_website.strip() else []) + [w["url"] for w in saved["websites"]]:
+            sites.setdefault(prof.website_key(u), u)
+        identity["websites"] = list(sites.values())[:5]
+        site_questions: Dict[str, Dict[str, str]] = {}
+
+        def _ask_site(url: str, source: str, reason: str) -> None:
+            key = prof.website_key(url)
+            if key and key not in sites and key not in not_mine:
+                site_questions.setdefault(key, {"url": url, "source": source, "reason": reason})
+
+        for q in questions:
+            if q["platform"] == "website":
+                _ask_site(q["handle"], q["source"], q["reason"])
+
+        def _only_mine(inv: Dict[str, Any]) -> Dict[str, Any]:
+            """Keep unconfirmed accounts and sites out of 'your footprint'. They are asked about instead."""
+            mine = {(h["platform"], h["handle"].lower()) for h in handles_list}
+            return {**inv,
+                    "handles": [h for h in inv.get("handles") or []
+                                if (prof.norm_platform(h["platform"]), h["handle"].lower()) in mine],
+                    "websites": [u for u in inv.get("websites") or [] if prof.website_key(u) in sites]}
 
         harvest_summary = {
             "name": identity.get("name"),
@@ -203,7 +219,7 @@ def execute_zero_input_sweep(
             "Hermes memory": ws.stash("memory", mem.get("rawText") or ""),
         }
         self_names = [identity["name"]] if identity.get("name") else []
-        seed_handles = list(dict.fromkeys(h["handle"].lower() for h in handles_list if h.get("handle")))
+        seed_handles = list(dict.fromkeys(h.lower() for h in [x["handle"] for x in handles_list] + own_file_handles if h))
         redactor = PiiRedactor(self_names=self_names, self_handles=seed_handles)
 
         collected_snippets: List[Dict[str, Any]] = list(harvest.get("_localSnippets") or [])
@@ -258,7 +274,7 @@ def execute_zero_input_sweep(
         except Exception:
             pass
         facts = annotate_facts(graph, onto.analyze(graph))
-        pub_inv = onto.extract_public_inventory(graph)
+        pub_inv = _only_mine(onto.extract_public_inventory(graph))
         emit(
             "LOCAL_GRAPH",
             "ok",
@@ -416,15 +432,41 @@ def execute_zero_input_sweep(
             website_url=(seeds["websites"] or [""])[0],
             emails=clean_emails,
             check_breaches=bool(check_breaches),
+            wider_search=bool(wider_search),
             candidate_platforms=["hackernews", "reddit", "bluesky"],
             hibp_password=str(hibp_password or ""),
         )
         results, coverage = run_sources(plan, ctx, deadline_s=45.0)
         plan.hibp_password = ""
         hibp_password = None
-        known = {(h["platform"], h["handle"].lower()) for h in handles_list} | rejected
-        possible_profiles = [pp for pp in (coverage.get("possibleProfiles") or [])
-                             if (prof.norm_platform(str(pp.get("platform", ""))), str(pp.get("target", "")).lstrip("@").lower()) not in known]
+        known = {(h["platform"], h["handle"].lower()) for h in handles_list + candidates} | rejected
+
+        def _ask_account(platform: str, handle: str, url: str, reason: str) -> None:
+            p_ = prof.norm_platform(platform)
+            hh = prof.norm_handle(p_, handle)
+            if hh and (p_, hh.lower()) not in known:
+                known.add((p_, hh.lower()))
+                possible_profiles.append({"platform": p_, "target": f"@{hh}", "status": "ok", "reason": reason,
+                                          "url": url or prof.profile_url(p_, hh) or ""})
+
+        # Whatever the user's own pages link to is a question, not a fact: nothing here was opened.
+        for res in results:
+            if res.status != "ok" or res.meta.get("candidate"):
+                continue
+            linked = f"Linked from your {res.name if res.name != 'Personal website' else 'website'}."
+            for d in res.discovered:
+                _ask_account(d.get("platform", ""), d.get("handle", ""), "", linked)
+            site = str(res.meta.get("websiteCandidate") or "")
+            as_accounts = prof.handles_from_urls(site)
+            for d in as_accounts:
+                _ask_account(d["platform"], d["handle"], "", linked)
+            if site and not as_accounts:
+                _ask_site(site if site.startswith(("http://", "https://")) else "https://" + site, "linked", linked)
+        for pp in coverage.get("possibleProfiles") or []:
+            _ask_account(str(pp.get("platform", "")), str(pp.get("target", "")), str(pp.get("url") or ""),
+                         "Same username as one of your accounts. Optic can't tell if it's you.")
+        possible_profiles += [{"platform": "website", "target": q["url"], "status": "ok", "reason": q["reason"], "url": q["url"]}
+                              for q in site_questions.values()]
         network_stats["requests"] = active_fetcher.stats["requests"]
         network_stats["cacheHits"] = active_fetcher.stats["cache_hits"]
 
@@ -482,8 +524,10 @@ def execute_zero_input_sweep(
                 wc = str(res.meta["websiteCandidate"])
                 if not wc.startswith(("http://", "https://")):
                     wc = "https://" + wc
-                ws_node = graph.node("Surface", wc, key=wc, props={"kind": "website", "url": wc}, source=res.name, phase=onto.PHASE_EXTERNAL)
-                graph.edge(me, "owns", ws_node, source=res.name, phase=onto.PHASE_EXTERNAL)
+                mine = prof.website_key(wc) in sites
+                ws_node = graph.node("Surface", wc, key=wc, props={"kind": "website" if mine else "link", "url": wc},
+                                     source=res.name, phase=onto.PHASE_EXTERNAL)
+                graph.edge(me if mine else surface, "owns" if mine else "links_to", ws_node, source=res.name, phase=onto.PHASE_EXTERNAL)
             for u in (res.meta.get("urls") or [])[:6]:
                 if isinstance(u, str) and u.startswith(("http://", "https://")):
                     ln = graph.node("Surface", u, key=u, props={"kind": "link", "url": u}, source=res.name, phase=onto.PHASE_EXTERNAL)
@@ -511,7 +555,7 @@ def execute_zero_input_sweep(
 
         attach_external(graph, results)
         facts = annotate_facts(graph, onto.analyze(graph))
-        pub_inv = onto.extract_public_inventory(graph)
+        pub_inv = _only_mine(onto.extract_public_inventory(graph))
         all_findings = onto.graph_to_findings(graph)
 
         client = llm_client if llm_client is not None else (_host_llm() if use_llm else None)
@@ -547,11 +591,10 @@ def execute_zero_input_sweep(
             rep["localScanId"] = local_report_ids.get(lens)
             rep["publicFootprint"] = pub_inv
             rep["coverage"] = {k: v for k, v in coverage.items() if k != "sources"}
-            unconfirmed = possible_profiles + [
-                {"platform": c["platform"], "target": f"@{c['handle']}", "url": prof.profile_url(c["platform"], c["handle"]) or "",
-                 "reason": c.get("reason", "")} for c in candidates]
+            unconfirmed = [{k: c[k] for k in ("platform", "target", "url", "reason")} for c in candidates] + possible_profiles
             ro.apply_to_report(rep, ro.build(lens=lens, intended_signal=sig, findings=all_findings, facts=facts,
                                              coverage=coverage, possible_profiles=unconfirmed, accounts=handles_list,
+                                             external_checked=coverage["attempted"] > 0,
                                              region=norm_region))
             stamp_report(rep, graph)
             save_report(rep)
@@ -567,7 +610,8 @@ def execute_zero_input_sweep(
 
         phase_states["external"] = {
             "status": "done",
-            "detail": f"{coverage['ok']}/{coverage['attempted']} public source(s) answered"
+            "detail": (f"{coverage['ok']}/{coverage['attempted']} public source(s) answered" if coverage["attempted"]
+                       else "Nothing looked up: you haven't confirmed an account or website yet")
             + (f" · {len(possible_profiles)} unconfirmed profile(s)" if possible_profiles else ""),
         }
 
@@ -621,17 +665,13 @@ def execute_zero_input_sweep(
             remember.append({"platform": h["platform"], "handle": h["handle"], "status": prof.CANDIDATE,
                              "source": h.get("source", "local"), "reason": h.get("reason", "")})
         for pp in possible_profiles:
-            remember.append({"platform": prof.norm_platform(str(pp.get("platform", ""))), "handle": str(pp.get("target", "")),
-                             "status": prof.CANDIDATE, "source": "same username",
-                             "reason": "Same username as one of your accounts. Optic can't tell if it's you."})
-        for hh in (pub_inv.get("handles") or []):
-            if hh.get("phase") == onto.PHASE_EXTERNAL:
-                remember.append({"platform": hh.get("platform", ""), "handle": hh.get("handle", ""), "status": prof.CONFIRMED,
-                                 "source": hh.get("source") or "linked", "reason": "Linked from one of your own profiles or your website."})
+            if pp["platform"] != "website":
+                remember.append({"platform": pp["platform"], "handle": pp["target"], "status": prof.CANDIDATE,
+                                 "source": "discovered", "reason": pp["reason"]})
         for w in identity.get("websites") or []:
-            remember.append({"website": w, "source": "local"})
-        for w in pub_inv.get("websites") or []:
-            remember.append({"website": w, "source": "linked"})
+            remember.append({"website": w, "source": "you"})
+        for q in site_questions.values():
+            remember.append({"website": q["url"], "status": prof.CANDIDATE, "source": q["source"], "reason": q["reason"]})
         prof.merge_discovered(remember)
     except Exception:  # noqa: BLE001 - remembering is a convenience, never a reason to fail an audit
         pass
@@ -710,6 +750,7 @@ def start_zero_input_job(
     extra_website: str = "",
     emails: Optional[Iterable[str]] = None,
     check_breaches: bool = False,
+    wider_search: bool = False,
     signal_overrides: Optional[Dict[str, str]] = None,
     probe_public_urls: bool = True,
     use_llm: bool = False,
@@ -741,6 +782,7 @@ def start_zero_input_job(
                 extra_website=extra_website,
                 emails=emails,
                 check_breaches=check_breaches,
+                wider_search=wider_search,
                 signal_overrides=signal_overrides,
                 probe_public_urls=probe_public_urls,
                 use_llm=use_llm,

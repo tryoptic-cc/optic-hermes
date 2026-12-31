@@ -6,13 +6,13 @@ Gemini (in Antigravity, on the owner's local copy) is also working on Optic for 
 
 Open-source adapters wired into the existing three-phase audit:
 
-- Step 1 still cannot open the network (socket guard, plus a dead proxy on child processes; `unshare -n` when the kernel allows it).
+- Step 1 still cannot open the network (socket guard that follows threads, and only `git` and `gitleaks` may be started, with git's transports off; `unshare -n` when the kernel allows it).
 - Step 2 keeps working files as ciphertext under a one-time age key (pyrage, with AES-GCM or HMAC-SHA256 if age is missing) and the purge receipt says the key was destroyed. It does not claim an overwrite erased plaintext.
-- Username questions from the WhatsMyName site list, only for a confirmed handle.
+- Username questions from the WhatsMyName site list, only for a confirmed handle and only with `wider_search`.
 - Secret rules from gitleaks plus Yelp detect-secrets; card-number redaction; optional Presidio and GLiNER.
 - PDF/DOCX text and metadata via pdfplumber, pypdf and python-docx.
 - Photo GPS counts, perceptual hashes, X archive text and Google Takeout location presence. Coordinates and raw emails are not stored.
-- Certificate transparency, a few lookalike domains, security headers, and mf2py `rel=me` / h-card parsing, all through Optic's fetcher.
+- Certificate transparency, a few lookalike domains (only with `wider_search`), security headers, and mf2py `rel=me` / h-card parsing, all through Optic's fetcher.
 - HIBP Pwned Passwords k-anonymity when `execute_zero_input_sweep(hibp_password=...)` is passed. Not a CLI flag.
 - NetworkX linkage paths, a topic list ("what you're known for"), Burrows' delta stylometry, and a remediation section (JustDeleteMe, the data-broker opt-out list, git-filter-repo guidance).
 - Optional Ollama / MLX backends behind `OPTIC_LOCAL_BACKEND`.

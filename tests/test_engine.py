@@ -104,7 +104,9 @@ ROUTES = {
 }
 
 
-def run(fetcher=None, **kw):
+def run(fetcher=None, confirm=True, **kw):
+    if confirm:
+        mod("identity").decide("github", "monadev", mine=True)
     runner = mod("backend.runner")
     kw.setdefault("lenses", ["career", "founder", "visa", "shadow"])
     return runner.execute_zero_input_sweep(age_18_affirmed=True, first_party_consent=True, use_steering=False,
@@ -145,7 +147,7 @@ def test_profile_decisions_win_and_persist(person):
 # ── the audit ────────────────────────────────────────────────────────────
 def test_full_audit_is_concrete_private_and_remembers(person):
     f = fake_fetcher(ROUTES)
-    out = run(f)
+    out = run(f, wider_search=True)
     blob = json.dumps(out)
     for s in SECRETS:
         assert s not in blob, s
@@ -164,7 +166,7 @@ def test_full_audit_is_concrete_private_and_remembers(person):
     # bobbuilder (someone else) is never checked; HN same-name account is a question, not a finding
     assert not any("bobbuilder" in u for u in f.calls)
     assert "hate my boss" not in blob
-    assert any(p.get("platform") == "Hacker News" for p in career["possibleProfiles"])
+    assert any(p.get("platform") == "hackernews" for p in career["possibleProfiles"])
 
     # the visa readout lists the accounts to disclose
     assert any(a["handle"] == "monadev" for a in out["reportsByLens"]["visa"]["readout"]["accountsToList"])
@@ -174,15 +176,15 @@ def test_full_audit_is_concrete_private_and_remembers(person):
     by = {(a["platform"], a["handle"]): a["status"] for a in saved["accounts"]}
     assert by[("github", "monadev")] == "confirmed"
     assert by.get(("hackernews", "monadev")) == "candidate"
-    assert any(w["url"].startswith("https://mona.dev") for w in saved["websites"])
+    assert any(w["url"] == "https://mona.dev" for w in saved["websiteCandidates"])  # linked, so asked about
 
 
 def test_second_run_needs_no_input_and_respects_not_me(person):
-    run()
+    run(wider_search=True)
     idn = mod("identity")
     idn.decide("hackernews", "monadev", mine=False)
-    out = run()
-    assert not any(p.get("platform") == "Hacker News" for p in out["possibleProfiles"])
+    out = run(wider_search=True)
+    assert not any(p.get("platform") == "hackernews" for p in out["possibleProfiles"])
 
 
 def test_unavailable_sources_are_never_called_clean(person):
@@ -313,7 +315,7 @@ def test_api_profile_and_job(person, monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
-    client = TestClient(mod("backend.api").create_app())
+    client = TestClient(mod("backend.api").create_app(), base_url="http://127.0.0.1")
     base = "/api/plugins/optic"
     assert client.get(base + "/overview").json()["ok"]
     assert client.post(base + "/profile", json={"action": "confirm", "platform": "bluesky", "handle": "mona.bsky.social"}).status_code == 200

@@ -41,7 +41,7 @@ _patch_lock = threading.Lock()
 
 
 def _install_guard() -> None:
-    """Patch socket entry points once; they only bite on threads inside ``no_network()``."""
+    """Patch socket entry points once; they only bite on work started inside ``no_network()``."""
     global _patched
     with _patch_lock:
         if _patched:
@@ -70,7 +70,8 @@ def _install_guard() -> None:
 def no_network() -> Iterator[None]:
     _install_guard()
     from .integrations.offline import install_child_guard
-    install_child_guard()
+    with _patch_lock:
+        install_child_guard()
     _tls.blocked = getattr(_tls, "blocked", 0) + 1
     try:
         yield
