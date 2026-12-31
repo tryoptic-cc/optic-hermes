@@ -100,7 +100,8 @@ Settings: `default_region` (`india`, `us`, `global`) tunes slang so harmless ban
 ## Develop
 
 ```bash
-pip install -r requirements-dev.txt "hermes-agent @ https://github.com/NousResearch/hermes-agent/archive/refs/tags/v1.1.2.tar.gz"
+git clone --depth 1 --branch v1.1.2 https://github.com/NousResearch/hermes-agent ../hermes-agent
+pip install -r requirements-dev.txt -e ../hermes-agent
 pytest tests/          # no test touches the real network
 ```
 
