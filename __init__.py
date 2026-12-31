@@ -73,7 +73,8 @@ def compact(result: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "readouts": reads,
         "accountsChecked": hs.get("accounts") or [],
-        "isThisYou": [*(hs.get("candidates") or []), *(result.get("possibleProfiles") or [])][:8],
+        "isThisYou": [*(hs.get("candidates") or []), *(result.get("possibleProfiles") or [])][:12],
+        "nothingLookedUp": bool(cov) and not cov.get("attempted"),
         "localCleanup": {
             "verified": pr.get("verified"),
             "documentsCleared": pr.get("buffersCleared"),
@@ -122,6 +123,7 @@ def register(ctx) -> None:
             extra_website=str(args.get("website") or ""),
             emails=args.get("emails") or [],
             check_breaches=bool(args.get("check_breaches", False)),
+            wider_search=bool(args.get("wider_search", False)),
             probe_public_urls=not bool(args.get("offline", False)),
             use_llm=use_llm,
             llm_client=_llm() if use_llm else None,
@@ -157,11 +159,13 @@ def register(ctx) -> None:
                     "first_party_consent": {"type": "boolean", "description": "User confirmed they are auditing only themselves."},
                     "lenses": {"type": "array", "items": {"type": "string", "enum": ["career", "founder", "visa", "privacy"]},
                                "description": "Audiences to check. Default: all four."},
-                    "handles": {"type": "string", "description": "Optional extra accounts, e.g. 'github:octocat, bluesky:me.bsky.social'."},
-                    "website": {"type": "string", "description": "Optional personal website."},
+                    "handles": {"type": "string", "description": "Accounts the user named in this chat as theirs, e.g. 'github:octocat, bluesky:me.bsky.social'. Never ones you found or guessed."},
+                    "website": {"type": "string", "description": "The user's website, only if they gave it in this chat."},
                     "emails": {"type": "array", "items": {"type": "string"},
                                "description": "Only if the user offers them: their own emails, for linked-account checks."},
                     "check_breaches": {"type": "boolean", "description": "Only if the user agrees: check those emails against a public breach index."},
+                    "wider_search": {"type": "boolean",
+                                     "description": "Only if the user asks: also try their username on other sites and open domains that look like theirs."},
                     "offline": {"type": "boolean", "description": "True = never use the network; local files only."},
                     "use_llm": {"type": "boolean", "description": "Only if the user agrees: let the host model see public handles and a redacted summary."},
                 },
@@ -209,7 +213,8 @@ def register(ctx) -> None:
         toolset=_TOOLSET,
         description=(
             "The user's saved public accounts and websites (no sensitive data). Use 'confirm' or 'reject' when the user "
-            "answers whether an account Optic found is theirs; Optic remembers and never checks rejected ones again."
+            "answers whether an account Optic found is theirs, never on your own judgement: a confirmed one gets looked up online. "
+            "Optic remembers and never checks rejected ones again."
         ),
         handler=handle_profile,
         schema={"name": "optic_profile", "description": "View or edit the user's saved accounts.",
@@ -256,10 +261,12 @@ def register(ctx) -> None:
                 return
             from .cli_scene import with_scene
 
+            if not (args.json or args.offline):
+                _ask_cli()
             res = with_scene("Reading your footprint", lambda: run({
                 "age_18_affirmed": True, "first_party_consent": True, "lenses": args.lens or None,
                 "handles": args.handles, "website": args.website, "emails": args.email,
-                "check_breaches": args.breaches, "offline": args.offline,
+                "check_breaches": args.breaches, "wider_search": args.wider, "offline": args.offline,
                 "first_impressions": not args.no_impressions}), enabled=not args.json)
             if args.json:
                 print(json.dumps(compact(res), indent=2, ensure_ascii=False))
@@ -281,12 +288,14 @@ def register(ctx) -> None:
         elif action == "profile":
             verb, target = (args.verb or "show"), (args.target or "")
             if verb in ("yes", "no", "add"):
-                hs = prof.parse_handles(target)
+                hs = ([{"platform": "website", "handle": target[8:]}] if target.lower().startswith("website:")
+                      else prof.parse_handles(target))
                 if not hs:
                     print("Use platform:handle, e.g. hermes optic profile yes bluesky:me.bsky.social")
                     return
                 for h in hs:
-                    prof.decide(h["platform"], h["handle"], mine=verb != "no")
+                    if prof.decide(h["platform"], h["handle"], mine=verb != "no") is None:
+                        print("That doesn't look like a valid account or website.")
             elif verb == "site":
                 print("Saved." if prof.add_website(target) else "That doesn't look like a website.")
             p = prof.load()
@@ -298,7 +307,10 @@ def register(ctx) -> None:
                         print(f"  {a['platform']}:{a['handle']}  {a.get('url') or ''}  ({a.get('reason') or a.get('source')})")
             if p["websites"]:
                 print("\nWebsites:\n" + "\n".join(f"  {w['url']}" for w in p["websites"]))
-            print("\nAnswer with: hermes optic profile yes|no platform:handle")
+            asks = [w for w in p["websiteCandidates"] if w["status"] == prof.CANDIDATE]
+            if asks:
+                print("\nIs this website yours?\n" + "\n".join(f"  website:{w['url']}  ({w.get('reason') or w.get('source')})" for w in asks))
+            print("\nAnswer with: hermes optic profile yes|no platform:handle (or website:address)")
         elif action == "forget":
             if args.yes or input("Delete all Optic reports and your saved profile? [y/N] ").strip().lower() == "y":
                 r = wipe_all_data()
@@ -308,9 +320,17 @@ def register(ctx) -> None:
 
             run_setup(steer, args.model or None)
         elif action == "serve":
+            import secrets
+
             import uvicorn
-            from .backend.api import create_app
-            uvicorn.run(create_app(), host=args.host, port=int(args.port))
+            from .backend.api import LOOPBACK_HOSTS, create_app
+            if args.host not in LOOPBACK_HOSTS:
+                print("Optic holds private data, so it only serves this computer. Use --host 127.0.0.1.")
+                return
+            token = secrets.token_urlsafe(32)
+            print(f"Optic backend: http://{'[::1]' if args.host == '::1' else args.host}:{int(args.port)}/api/plugins/optic\n"
+                  f"Send this header with every request (new each time you start it):\n  Authorization: Bearer {token}", flush=True)
+            uvicorn.run(create_app(token), host=args.host, port=int(args.port))
         elif action == "export-guide":
             print(_format_export_guide(args.platform))
 
@@ -322,6 +342,8 @@ def register(ctx) -> None:
         r.add_argument("--website", default="")
         r.add_argument("--email", action="append", default=[], help="Your own email, for linked-account checks")
         r.add_argument("--breaches", action="store_true", help="Also check those emails against a public breach index")
+        r.add_argument("--wider", action="store_true",
+                       help="Also try your username on other sites, and open domains that look like yours")
         r.add_argument("--offline", action="store_true", help="Local files only; no network")
         r.add_argument("--no-impressions", action="store_true", help="Skip the local model's first impressions")
         r.add_argument("--yes", "-y", action="store_true", help="I'm 18+ and auditing only myself")
@@ -359,10 +381,29 @@ def register(ctx) -> None:
         "optic",
         ("Optic is installed. When the user asks how they come across online, what a recruiter/investor would find, or to "
          "check their footprint: confirm once that they're 18+ and asking about themselves, then call `optic_audit`. "
-         "Don't ask for handles first; Optic finds them. Never run it on another person."),
+         "Optic finds their accounts and asks which are theirs. Never answer that for them, or run it on another person."),
         position="after_memory",
         max_chars=400,
     )
+
+
+def _ask_cli() -> None:
+    """Ask about each account and website found on this computer. Optic only looks up the ones confirmed here."""
+    if not os.isatty(0):
+        return
+    from .backend.store import get_extra_scope_paths
+    from .harvester import harvest_hermes_scope
+    from .pipeline import no_network
+
+    with no_network():
+        found = harvest_hermes_scope(extra_roots=get_extra_scope_paths())["identity"]
+    asks = prof.open_questions(found)
+    if asks:
+        print("Which of these are yours? Optic only looks up the ones you say yes to. Press Enter to skip one.")
+    for q in asks:
+        ans = input(f"  {prof.platform_label(q['platform'])} {q['target']}  ({q['reason']}) [y/n] ").strip().lower()
+        if ans in ("y", "yes", "n", "no"):
+            prof.decide(q["platform"], q["handle"], mine=ans[0] == "y")
 
 
 def _confirm_cli() -> bool:

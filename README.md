@@ -2,9 +2,9 @@
 
 See how your public footprint reads to a **recruiter**, an **investor**, a **background check** and a **stranger**, and what to fix first.
 
-Ask Hermes *"how do I come across online?"*. Optic finds your accounts itself, reads what's public, and answers in plain language:
+Ask Hermes *"how do I come across online?"*. Optic finds your accounts, asks which are yours, reads what's public, and answers in plain language:
 
-Real output for a test persona (the small model's reads are shown unedited, imperfections included):
+Real output for a test persona, run with `--wider` (the small model's reads are shown unedited, imperfections included):
 
 ```
 # How you read to a recruiter
@@ -42,8 +42,9 @@ In Hermes chat, just ask. Or:
 
 ```bash
 hermes optic run            # audit (asks you to confirm you're 18+ and checking yourself)
+hermes optic run --wider    # also try your username on other sites, and open domains that look like yours
 hermes optic report         # show the latest readout again
-hermes optic profile        # your saved accounts; answer "is this you?" with: yes|no platform:handle
+hermes optic profile        # your saved accounts; answer "is this you?" with: yes|no platform:handle (or website:address)
 hermes optic setup          # one time: install the on-device model for first impressions
 hermes optic forget         # delete everything Optic stored
 /optic [career|founder|visa|privacy]   # latest readout, in any Hermes chat
@@ -53,9 +54,9 @@ The Hermes Desktop window (sidebar → Optic) does the same with buttons.
 
 ## What happens during an audit
 
-1. **Read locally, offline.** Your Hermes `USER.md`, git identity, local repos, resume, LinkedIn export and any social media archive ZIP. Any network call during this step raises an error, so it's enforced rather than just promised.
-2. **Clear working copies.** Raw documents are overwritten and deleted, and a signed receipt is issued. Your own files are never touched. Step 3 refuses to start without the receipt.
-3. **Check what's public.** Only your confirmed accounts and website, on free, key-less sources:
+1. **Read locally, offline.** Your Hermes `USER.md`, git identity, local repos, resume, LinkedIn export and any social media archive ZIP. While it reads, any network call from Optic's Python code, including threads it starts, raises an error. The only programs it may start are `git` and `gitleaks`, with git's network transports switched off. The rest of Hermes stays online.
+2. **Clear working copies.** Raw documents are held in memory and dropped. Any working file is encrypted with a one-time key, and that key is destroyed. A signed receipt records it. Optic doesn't claim to overwrite anything, because modern drives don't guarantee that. Your own files are never touched. Step 3 refuses to start without the receipt.
+3. **Check what's public.** Only your confirmed accounts and website, on free, key-less sources. Confirmed means you said yes or typed it in yourself. Accounts Optic finds in your files, your GitHub CLI login or on your own pages are questions, and aren't looked up until you answer. So a first check in chat reads only your files, then asks:
 
    | Source | What it tells you |
    | :-- | :-- |
@@ -70,7 +71,7 @@ The Hermes Desktop window (sidebar → Optic) does the same with buttons.
 
 ## What Optic keeps
 
-* **Your profile:** platform handles and website URLs, each marked *yours*, *is this you?* or *not you*. That's what makes the next audit zero-input. Answer "not you" once and it's never checked again.
+* **Your profile:** platform handles and website URLs, each marked *yours*, *is this you?* or *not you*. That's why the next audit doesn't need to ask. Answer "not you" once and it's never checked again, for accounts and websites alike.
 * **Readouts:** findings point to *where* something is. Health details, beliefs, addresses and travel plans are never copied; emails and keys are masked.
 * **Never:** documents, posts, DMs, emails, phone numbers or secrets.
 
@@ -90,6 +91,10 @@ hermes optic setup                             # optional: on-device first impre
 
 Settings: `default_region` (`india`, `us`, `global`) tunes slang so harmless banter isn't flagged. `steering_model` picks the on-device model. `Qwen/Qwen2.5-0.5B-Instruct` fits in less memory, but its reads are noticeably worse.
 
+## Run the backend on its own
+
+`hermes optic serve` is for building another front end; Hermes Desktop doesn't need it. It only listens on this computer, and prints a new token each time that every request must send as `Authorization: Bearer <token>`.
+
 ## Develop
 
 ```bash
@@ -100,4 +105,4 @@ Code map: `backend/runner.py` is the engine. `harvester.py` reads local context,
 
 ## Adapters
 
-`integrations/` adds optional checks (username questions from the WhatsMyName list, extra secret and document parsers, photo GPS counts, certificate and lookalike checks, a remediation section, NetworkX linkage paths). Working files are encrypted with a one-time key; the purge receipt says that key was destroyed and does not claim an overwrite erased anything. Licenses, and what was left out, are in `THIRD_PARTY.md`. Copyleft and share-alike data sits in `third_party/copyleft/` so it can be removed.
+`integrations/` adds optional checks (username questions from the WhatsMyName list with `--wider`, extra secret and document parsers, photo GPS counts, certificate checks, lookalike domains with `--wider`, a remediation section, NetworkX linkage paths). Working files are encrypted with a one-time key; the purge receipt says that key was destroyed and does not claim an overwrite erased anything. Licenses, and what was left out, are in `THIRD_PARTY.md`. Copyleft and share-alike data sits in `third_party/copyleft/` so it can be removed.

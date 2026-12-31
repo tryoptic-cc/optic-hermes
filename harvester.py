@@ -249,25 +249,36 @@ def _extract_personal_websites(text: str) -> List[str]:
     return urls[:5]
 
 
+def _gh_config_dir() -> Path:
+    """Where the GitHub CLI keeps its settings, in the order it looks itself."""
+    if os.environ.get("GH_CONFIG_DIR"):
+        return Path(os.environ["GH_CONFIG_DIR"])
+    if os.environ.get("XDG_CONFIG_HOME"):
+        return Path(os.environ["XDG_CONFIG_HOME"]) / "gh"
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "GitHub CLI"
+    return Path.home() / ".config" / "gh"
+
+
 def _harvest_git_and_gh() -> Dict[str, Any]:
     name = ""
     email = ""
     gh_user = ""
     try:
         name = subprocess.check_output(
-            ["git", "config", "--global", "user.name"], text=True, timeout=2, stderr=subprocess.DEVNULL
+            ["git", "config", "--global", "user.name"], text=True, encoding="utf-8", timeout=2, stderr=subprocess.DEVNULL
         ).strip()
     except Exception:
         pass
     try:
         email = subprocess.check_output(
-            ["git", "config", "--global", "user.email"], text=True, timeout=2, stderr=subprocess.DEVNULL
+            ["git", "config", "--global", "user.email"], text=True, encoding="utf-8", timeout=2, stderr=subprocess.DEVNULL
         ).strip()
     except Exception:
         pass
 
-    # Read ONLY the username line from ~/.config/gh/hosts.yml — NEVER oauth_token
-    gh_hosts = Path.home() / ".config" / "gh" / "hosts.yml"
+    # Read ONLY the username line from the GitHub CLI's hosts.yml — NEVER oauth_token
+    gh_hosts = _gh_config_dir() / "hosts.yml"
     try:
         if gh_hosts.is_file():
             for line in gh_hosts.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -306,6 +317,7 @@ def _harvest_hermes_memory() -> Dict[str, Any]:
     combined_chunks: List[str] = []
     own_handles: List[Dict[str, str]] = []
     other_handles: List[Dict[str, str]] = []
+    own_text = other_text = ""
 
     for candidate in (mem_dir / "USER.md", mem_dir / "MEMORY.md", hermes_home / "SOUL.md"):
         try:
@@ -316,6 +328,10 @@ def _harvest_hermes_memory() -> Dict[str, Any]:
                     combined_chunks.append(txt[:5000])
                     # USER.md describes you; MEMORY.md / SOUL.md can mention other people.
                     (own_handles if candidate.name == "USER.md" else other_handles).extend(_prof.handles_from_text(txt[:5000]))
+                    if candidate.name == "USER.md":
+                        own_text = txt[:5000]
+                    else:
+                        other_text += "\n" + txt[:5000]
         except OSError:
             continue
 
@@ -325,7 +341,8 @@ def _harvest_hermes_memory() -> Dict[str, Any]:
         "rawText": combined,
         "handlesFound": own_handles,
         "otherHandles": other_handles,
-        "websitesFound": _extract_personal_websites(combined),
+        "websitesFound": _extract_personal_websites(own_text),
+        "otherWebsites": _extract_personal_websites(other_text),
         "name": _prof.name_from_text(combined),
     }
 
@@ -424,7 +441,7 @@ def _authored_share(repo: Path, email: str) -> float:
     """Share of the last 40 commits in a local repo authored with your git email (read-only, offline)."""
     try:
         out = subprocess.check_output(["git", "-C", str(repo), "log", "-n", "40", "--format=%ae"],
-                                      text=True, timeout=3, stderr=subprocess.DEVNULL)
+                                      text=True, encoding="utf-8", errors="replace", timeout=3, stderr=subprocess.DEVNULL)
     except Exception:
         return 0.0
     lines = [l.strip().lower() for l in out.splitlines() if l.strip()]
@@ -576,7 +593,8 @@ def harvest_hermes_scope(extra_roots: Optional[List[str]] = None) -> Dict[str, A
     resume_text = doc_info["resumes"][0]["text"] if doc_info["resumes"] else ""
     linkedin_text = doc_info["linkedinDocs"][0]["text"] if doc_info["linkedinDocs"] else ""
 
-    # Every account carries a status: confirmed (unambiguous) or candidate (ask the user).
+    # "confirmed" here means the user's own files say it's theirs. It orders the questions and helps read
+    # local files; nothing is looked up online until the user says yes (see identity.open_questions).
     handles: List[Dict[str, Any]] = []
     seen: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
@@ -613,9 +631,12 @@ def harvest_hermes_scope(extra_roots: Optional[List[str]] = None) -> Dict[str, A
     for item in repo_info["handlesFound"]:
         _add(item["platform"], item["handle"], item.get("status", "candidate"), item.get("source", "local repos"), item.get("reason", ""))
 
-    websites = list(dict.fromkeys(
-        memory_info["websitesFound"] + _extract_personal_websites(resume_text + "\n" + linkedin_text)
-    ))[:5]
+    # USER.md describes the user. A site in other notes can be someone else's, and one on a resume
+    # is often an employer's, so those are questions.
+    websites = memory_info["websitesFound"][:5]
+    candidate_websites = [u for u in dict.fromkeys(
+        _extract_personal_websites(resume_text + "\n" + linkedin_text) + memory_info["otherWebsites"]
+    ) if u not in websites][:5]
     if not git_info.get("name") and memory_info.get("name"):
         git_info["name"] = memory_info["name"]
 
@@ -663,6 +684,7 @@ def harvest_hermes_scope(extra_roots: Optional[List[str]] = None) -> Dict[str, A
             "handles": [h for h in handles if h["status"] == "confirmed"],
             "candidateHandles": [h for h in handles if h["status"] == "candidate"],
             "websites": websites,
+            "candidateWebsites": candidate_websites,
         },
         "hermesMemoryFiles": memory_info["filesRead"],
         "localRepos": repo_info["repos"],

@@ -119,7 +119,7 @@ def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", p
         proc = subprocess.run(
             [gitleaks_bin, "detect", "--source", str(rp), "--no-banner", "--redact",
              "--report-format", "json", "--report-path", "-", "--exit-code", "0"],
-            capture_output=True, text=True, timeout=timeout_s, check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False,
         )
         raw_out = (proc.stdout or "").strip()
         if raw_out.startswith("["):

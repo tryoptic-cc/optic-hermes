@@ -104,14 +104,11 @@ def test_step1_blocks_udp_and_pins_child_proxy():
         with pytest.raises(pl.NetworkBlockedError):
             sock.sendto(b"x", ("203.0.113.1", 53))
         sock.close()
-        out = subprocess.check_output(
-            [sys.executable, "-c", "import os; print(os.environ.get('ALL_PROXY',''))"],
-            text=True,
-        )
-        assert "127.0.0.1:1" in out
+        with pytest.raises(pl.NetworkBlockedError):
+            subprocess.check_output([sys.executable, "-c", "print(1)"], text=True)
     args, env = offline.prepare_child(["git", "status"], {})
     assert "http.proxy=http://127.0.0.1:1" in args or args[0] == "unshare"
-    assert env["ALL_PROXY"] == "http://127.0.0.1:1"
+    assert env["ALL_PROXY"] == "http://127.0.0.1:1" and env["GIT_ALLOW_PROTOCOL"] == "none"
 
 
 def test_gitleaks_and_detect_secrets_mask_new_token_shapes():

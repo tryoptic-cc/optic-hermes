@@ -7,13 +7,15 @@ Endpoints are kept to what the window uses, plus ``/profile`` for "is this you?"
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .. import identity as prof
 from .. import steering as steer
@@ -109,15 +111,17 @@ def post_profile(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
 def get_overview() -> Dict[str, Any]:
     extra = get_extra_scope_paths()
     jobs = list_jobs(limit=10)
+    harvest = harvest_hermes_scope(extra_roots=extra)
     return {
         "ok": True,
+        "questions": prof.open_questions(harvest["identity"]),
         "service": "optic-backend",
         "version": VERSION,
         "lenses": LENSES,
         "exportGuides": EXPORT_GUIDES,
         "complianceNotice": COMPLIANCE_NOTICE,
         "steering": steer.steering_status(),
-        "scope": _scope_view(harvest_hermes_scope(extra_roots=extra), extra),
+        "scope": _scope_view(harvest, extra),
         "profile": prof.load(),
         "resolutions": get_resolutions(),
         "driftByLens": compute_drift_by_lens(jobs),
@@ -199,6 +203,7 @@ def post_start_job(body: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[
             extra_website=str(p.get("website_url") or ""),
             emails=emails,
             check_breaches=bool(p.get("check_breaches", False)),
+            wider_search=bool(p.get("wider_search", False)),
             signal_overrides=p.get("signal_overrides"),
             probe_public_urls=probe,
             use_llm=bool(p.get("use_llm", False)),
@@ -261,15 +266,54 @@ def post_wipe() -> Dict[str, Any]:
     return {"ok": True, **wipe_all_data()}
 
 
-def create_app() -> FastAPI:
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_LOCAL_CLIENTS = ("http://127.0.0.1:3000", "http://localhost:3000", "http://127.0.0.1:9119", "http://localhost:9119")
+
+
+class _LocalOnly:
+    """Keep other websites, and other programs without the token, away from the standalone server.
+
+    Inside Hermes the router is mounted behind Hermes' own session token and this isn't used.
+    """
+
+    def __init__(self, app: Any, token: str = "") -> None:
+        self.app, self.token = app, token
+
+    def _refusal(self, headers: Dict[str, str]) -> Optional[JSONResponse]:
+        host = headers.get("host", "")
+        try:
+            local = urlsplit(f"//{host}").hostname in LOOPBACK_HOSTS
+        except ValueError:
+            local = False
+        if not local:  # a website can point its own name at 127.0.0.1
+            return JSONResponse({"detail": "Optic only answers on this computer."}, status_code=403)
+        origin = headers.get("origin")
+        if origin and origin != f"http://{host}" and not (self.token and origin in _LOCAL_CLIENTS):
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        if self.token:
+            sent = headers.get("authorization", "")
+            if not hmac.compare_digest(sent.encode(), f"Bearer {self.token}".encode()):
+                return JSONResponse({"detail": "Send the token that `hermes optic serve` printed, as 'Authorization: Bearer <token>'."},
+                                    status_code=401)
+        return None
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+            refusal = self._refusal(headers)
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def create_app(token: str = "") -> FastAPI:
+    """The standalone app. ``hermes optic serve`` always passes a token; the same-origin preview doesn't need one."""
     app = FastAPI(title="Optic Backend", version=VERSION)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["http://127.0.0.1:3000", "http://localhost:3000", "http://127.0.0.1:9119", "http://localhost:9119"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    app.add_middleware(_LocalOnly, token=token)
+    if token:  # added last, so it runs first and can answer preflights, which carry no token
+        app.add_middleware(CORSMiddleware, allow_origins=list(_LOCAL_CLIENTS), allow_methods=["GET", "POST"],
+                           allow_headers=["Authorization", "Content-Type"])
     app.include_router(router, prefix="/api/v1/optic")
     app.include_router(router, prefix="/api/plugins/optic")
     return app

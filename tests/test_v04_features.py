@@ -226,6 +226,8 @@ def test_three_phase_backend_runner_with_fake_network(tmp_path):
         return 404, {}, b"{}"
 
     fake_fetcher = nu.Fetcher(transport=tr, sleep=lambda s: None, min_interval=0, host_check=lambda h: True)
+    mod("identity").decide("github", "rustdev", mine=True)
+    mod("identity").decide("website", "https://rustdev.io", mine=True)
     out = runner.execute_zero_input_sweep(
         lenses=["career", "shadow"],
         region="global",

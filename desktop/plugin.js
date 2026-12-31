@@ -104,7 +104,7 @@ const VIEWS = [
   ['privacy', 'Accounts & Privacy']
 ]
 const PHASES = [
-  ['local', 'Read on this Mac (offline)'],
+  ['local', 'Read on this computer (offline)'],
   ['purge', 'Erase working copies'],
   ['external', 'Check what’s public']
 ]
@@ -1290,6 +1290,35 @@ function Note({ msg }) {
 }
 
 /* ── Accounts & links: paste anything, Optic sorts it ─────────────────── */
+/* "Is this yours?" rows. The name wraps instead of clipping: nobody should say yes to an account they can't see. */
+function ProfileQuestions({ items, answered, onAnswer }) {
+  return items.slice(0, 8).map(p => {
+    const key = `${p.platform}:${String(p.target || '').replace(/^@/, '')}`.toLowerCase()
+    const ans = answered[key]
+    return h(
+      'div',
+      { key, className: 'ox-row ox-between' },
+      h(
+        'span',
+        { style: { minWidth: 0, overflowWrap: 'anywhere' } },
+        `${SITE_LABELS[p.platform] || p.platform} ${p.target} `,
+        p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, 'view ↗') : null
+      ),
+      ans
+        ? h('span', { className: 'ox-chip' }, ans === 'yes' ? 'Yours' : 'Not you')
+        : h(
+            'span',
+            { className: 'ox-row' },
+            h(Btn, { small: true, onClick: () => onAnswer(p.platform, p.target, true) }, 'Yes, mine'),
+            h(Btn, { small: true, onClick: () => onAnswer(p.platform, p.target, false) }, 'Not me')
+          )
+    )
+  })
+}
+
+/* A finished check that had nothing confirmed to look up never went online. */
+const stayedOffline = report => report.phase === 'local' || report.coverage?.attempted === 0
+
 function AccountsEditor({ idPrefix, rows, onAdd, onRemove, hasEmail, checkBreaches, setCheckBreaches, listHeight = 96, footer }) {
   const [text, setText] = useState('')
   const [pending, setPending] = useState([]) // bare usernames waiting for a site
@@ -1516,7 +1545,7 @@ function FoldersEditor({ idPrefix, roots, extraSet, onAddPaths, onRemove, defaul
     h(
       'div',
       { className: 'ox-row', style: { flexWrap: 'nowrap' } },
-      browseOk ? h(Btn, { onClick: browse, disabled: busy, title: 'Or drag folders here from Finder' }, 'Browse…') : null,
+      browseOk ? h(Btn, { onClick: browse, disabled: busy, title: 'Or drag folders here' }, 'Browse…') : null,
       h('input', {
         id: `${idPrefix}-folder-path`,
         className: 'ox-input',
@@ -1987,10 +2016,11 @@ const SITE_LABELS = {
   keybase: 'Keybase',
   pypi: 'PyPI',
   npm: 'npm',
-  huggingface: 'Hugging Face'
+  huggingface: 'Hugging Face',
+  website: 'Website'
 }
 // A bare username can't be Mastodon (that needs name@server), so it isn't offered there.
-const SITE_CHOICES = [['', 'Pick a site…'], ...Object.entries(SITE_LABELS).filter(([id]) => id !== 'mastodon')]
+const SITE_CHOICES = [['', 'Pick a site…'], ...Object.entries(SITE_LABELS).filter(([id]) => id !== 'mastodon' && id !== 'website')]
 const SITE_ALIASES = {
   ...Object.fromEntries(Object.keys(SITE_LABELS).map(id => [id, id])),
   gh: 'github',
@@ -2170,7 +2200,7 @@ function normalizeTypedPath(raw) {
   let p = String(raw || '').trim().replace(/^["']+|["']+$/g, '')
   if (/^file:\/\//i.test(p)) {
     try {
-      p = decodeURIComponent(new URL(p).pathname)
+      p = decodeURIComponent(new URL(p).pathname).replace(/^\/(?=[A-Za-z]:)/, '')
     } catch {
       /* keep what was typed */
     }
@@ -2179,7 +2209,7 @@ function normalizeTypedPath(raw) {
   if (p === '~' || /^(~[\\/]|\/|[A-Za-z]:[\\/]|\\\\)/.test(p)) return p
   return `~/${p.replace(/^\.[\\/]/, '')}`
 }
-const tildePath = p => String(p || '').replace(/^(?:\/private)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+const tildePath = p => String(p || '').replace(/^(?:\/private)?\/(?:Users|home)\/[^/]+(?=\/|$)|^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~')
 const draggingFiles = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files')
 
 async function dispatchHermesSession(title, promptText) {
@@ -2295,7 +2325,7 @@ function SetupWizard({ s }) {
         ]
       case 'promise':
         return [
-          h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '1'), h('p', null, h('b', null, 'Read offline.'), ' The folders you pick, on this Mac.')),
+          h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '1'), h('p', null, h('b', null, 'Read offline.'), ' The folders you pick, on this computer.')),
           h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '2'), h('p', null, h('b', null, 'Erase working copies.'), ' Before anything goes online.')),
           h('div', { className: 'ox-promise' }, h('span', { className: 'ox-num' }, '3'), h('p', null, h('b', null, 'Check what’s public.'), ' If you turn it on.'))
         ]
@@ -2345,29 +2375,8 @@ function SetupWizard({ s }) {
             ? h(
                 'div',
                 { className: 'ox-stack' },
-                h('div', null, 'Are these yours?'),
-                s.candidates.slice(0, 4).map(p => {
-                  const key = `${p.platform}:${String(p.target || '').replace(/^@/, '')}`.toLowerCase()
-                  const ans = s.answered[key]
-                  return h(
-                    'div',
-                    { key, className: 'ox-row ox-between' },
-                    h(
-                      'span',
-                      null,
-                      `${SITE_LABELS[p.platform] || p.platform} ${p.target} `,
-                      p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, 'view ↗') : null
-                    ),
-                    ans
-                      ? h('span', { className: 'ox-chip' }, ans === 'yes' ? 'Yours' : 'Not you')
-                      : h(
-                          'span',
-                          { className: 'ox-row' },
-                          h(Btn, { small: true, onClick: () => s.answerProfile(p.platform, p.target, true) }, 'Yes, mine'),
-                          h(Btn, { small: true, onClick: () => s.answerProfile(p.platform, p.target, false) }, 'Not me')
-                        )
-                  )
-                })
+                h('div', null, h('b', null, 'Are these yours?'), ' Optic only looks up the ones you say yes to.'),
+                h(ProfileQuestions, { items: s.candidates, answered: s.answered, onAnswer: s.answerProfile })
               )
             : null,
           h(AccountsEditor, {
@@ -2437,7 +2446,7 @@ function SetupWizard({ s }) {
           ['Folders', plural(s.roots.length, 'folder')],
           ['Public check', s.runExternal ? 'Yes' : 'No'],
           ['Context', (REGIONS.find(r => r[0] === s.region) || REGIONS[0])[1]],
-          ['Wording', s.runHostLlm ? 'Hermes' : 'This Mac']
+          ['Wording', s.runHostLlm ? 'Hermes' : 'This computer']
         ]
         return [
           h(
@@ -2445,6 +2454,9 @@ function SetupWizard({ s }) {
             { className: 'ox-review' },
             h('table', null, h('tbody', null, rows.map(([k, v]) => h('tr', { key: k }, h('th', { scope: 'row' }, k), h('td', null, v)))))
           ),
+          s.runExternal && !accounts.length && !sites.length && !emails.length
+            ? h('div', { className: 'ox-tip' }, 'You haven’t confirmed an account or website, so nothing will be looked up online.')
+            : null,
           s.canRun ? null : h('div', { className: 'ox-tip' }, 'Tick both boxes on Consent first.')
         ]
       }
@@ -2715,20 +2727,8 @@ function OpticApp({ ctx }) {
   const coverage = effectiveJob?.coverage || null
   const progress = Math.max(4, Number(jobState?.progress) || 6)
 
-  const savedProfileCandidates = (savedProfile?.accounts || [])
-    .filter(a => a.status === 'candidate')
-    .map(a => ({ platform: a.platform, target: `@${a.handle}`, url: a.url || '', reason: a.reason || '' }))
-  const rawPossibleProfiles =
-    (currentReport?.readout?.possibleProfiles && currentReport.readout.possibleProfiles.length
-      ? currentReport.readout.possibleProfiles
-      : effectiveJob?.possibleProfiles) || []
-  const seenPossible = new Set()
-  const possibleProfiles = [...rawPossibleProfiles, ...savedProfileCandidates].filter(p => {
-    const k = `${String(p.platform || '').toLowerCase()}:${String(p.target || '').replace(/^@/, '').toLowerCase()}`
-    if (!k || seenPossible.has(k)) return false
-    seenPossible.add(k)
-    return true
-  })
+  // Accounts and websites Optic found but may not look up until the user says yes. The backend keeps this list.
+  const possibleProfiles = overviewQuery.data?.questions || []
 
   const savedConfirmedHandles = (savedProfile?.accounts || [])
     .filter(a => a.status === 'confirmed')
@@ -2736,8 +2736,8 @@ function OpticApp({ ctx }) {
   const savedWebsites = (savedProfile?.websites || []).map(w => w.url).filter(Boolean)
   const publicFootprint = effectiveJob?.publicFootprint ||
     currentReport?.publicFootprint || {
-      handles: savedConfirmedHandles.length ? savedConfirmedHandles : scope?.identity?.handles || [],
-      websites: savedWebsites.length ? savedWebsites : scope?.identity?.websites || [],
+      handles: savedConfirmedHandles,
+      websites: savedWebsites,
       links: []
     }
   const detectedHandles = publicFootprint.handles || []
@@ -2745,24 +2745,9 @@ function OpticApp({ ctx }) {
   const extraScopeSet = new Set(scope?.extraRoots || [])
   const roots = scope?.allowedRoots || []
 
-  const rejectedKeys = new Set(
-    (savedProfile?.accounts || []).filter(a => a.status === 'rejected').map(a => `${String(a.platform || '').toLowerCase()}:${String(a.handle || '').toLowerCase()}`)
-  )
-  const foundAccounts = (() => {
-    const seen = new Set()
-    const out = []
-    for (const a of [...savedConfirmedHandles, ...(scope?.identity?.handles || [])]) {
-      const k = `${String(a.platform || '').toLowerCase()}:${String(a.handle || '').toLowerCase()}`
-      if (!a.handle || seen.has(k) || rejectedKeys.has(k)) continue
-      seen.add(k)
-      out.push({ platform: a.platform, handle: a.handle, source: a.source || '' })
-    }
-    return out
-  })()
-
   const savedWebsiteEntries = (savedProfile?.websites || []).filter(w => w && w.url)
   const linkRows = [
-    ...foundAccounts.map(a => ({
+    ...savedConfirmedHandles.map(a => ({
       key: `a:${a.platform}:${a.handle}`,
       kind: 'account',
       platform: a.platform,
@@ -2773,9 +2758,6 @@ function OpticApp({ ctx }) {
       removable: true
     })),
     ...savedWebsiteEntries.map(w => ({ key: `w:${w.url}`, kind: 'website', site: 'Website', value: w.url, from: sourceLabel(w.source), removable: true })),
-    ...(scope?.identity?.websites || [])
-      .filter(url => typeof url === 'string' && !savedWebsiteEntries.some(w => w.url === url))
-      .map(url => ({ key: `w:${url}`, kind: 'website', site: 'Website', value: url, from: 'Your files', removable: false })),
     ...extraEmails.map(e => ({ key: `e:${e}`, kind: 'email', site: 'Email', value: e, from: 'This session', removable: true }))
   ]
   const folderStart = (roots.find(r => /documents/i.test(String(r.label || ''))) || {}).path || ''
@@ -3000,7 +2982,8 @@ function OpticApp({ ctx }) {
       await rest('/profile', { method: 'POST', body: { action: mine ? 'confirm' : 'reject', platform, handle } })
       setAnswered(prev => ({ ...prev, [key]: mine ? 'yes' : 'no' }))
       await qc.invalidateQueries({ queryKey: OVERVIEW_KEY })
-      setNotice(mine ? `Added @${handle} (${platform}) to your accounts.` : `Noted — won't ask about @${handle} on ${platform} again.`)
+      const what = platform === 'website' ? handle : `@${handle} (${SITE_LABELS[platform] || platform})`
+      setNotice(mine ? `Added ${what}. Run the check again to include it.` : `Noted. Optic won't ask about ${what} again.`)
     } catch (e) {
       setErrorMsg(e?.message || String(e))
     }
@@ -3306,7 +3289,7 @@ function OpticApp({ ctx }) {
             h(
               'div',
               { className: 'ox-meta' },
-              h('span', { className: 'ox-chip' }, currentReport.phase === 'local' ? 'Offline only' : 'Offline + public web'),
+              h('span', { className: 'ox-chip' }, stayedOffline(currentReport) ? 'Offline only' : 'Offline + public web'),
               ro.knownFor && ro.knownFor.length ? h('span', { className: 'ox-dim' }, `Comes across strongest in: ${ro.knownFor.slice(0, 4).join(', ')}`) : null
             ),
             h('p', { className: 'ox-headline' }, liveHeadline(currentReport.inferredSummary, activeFixItems, completedFixItems.length)),
@@ -3416,43 +3399,9 @@ function OpticApp({ ctx }) {
           possibleProfiles.length > 0
             ? h(
                 Group,
-                { label: 'Are any of these accounts yours?' },
-                h(ListView, {
-                  label: 'Possible accounts',
-                  maxHeight: 140,
-                  columns: [
-                    {
-                      key: 'acct',
-                      label: 'Account',
-                      render: r =>
-                        h(
-                          'span',
-                          null,
-                          `${r.p.platform} ${r.p.target}`,
-                          r.p.url ? ' ' : null,
-                          r.p.url ? h('a', { href: r.p.url, target: '_blank', rel: 'noopener noreferrer', className: 'ox-link' }, 'view ↗') : null
-                        )
-                    },
-                    {
-                      key: 'act',
-                      label: '',
-                      width: 132,
-                      render: r =>
-                        r.ans
-                          ? h('span', { className: 'ox-dim' }, r.ans === 'yes' ? 'Confirmed yours' : 'Skipped')
-                          : h(
-                              'span',
-                              { className: 'ox-row', style: { flexWrap: 'nowrap' } },
-                              h(Btn, { small: true, onClick: () => answerProfile(r.p.platform, r.p.target, true) }, 'Yes, mine'),
-                              h(Btn, { small: true, onClick: () => answerProfile(r.p.platform, r.p.target, false) }, 'Not me')
-                            )
-                    }
-                  ],
-                  rows: possibleProfiles.slice(0, 8).map((p, idx) => {
-                    const key = `${p.platform}:${String(p.target || '').replace(/^@/, '')}`.toLowerCase()
-                    return { key: `${key}-${idx}`, p, ans: answered[key] }
-                  })
-                })
+                { label: 'Are any of these yours?' },
+                h('p', { className: 'ox-dim' }, 'Optic only looks up the ones you say yes to.'),
+                h(ProfileQuestions, { items: possibleProfiles, answered, onAnswer: answerProfile })
               )
             : null,
           (ro.working || []).length > 0
@@ -3790,7 +3739,6 @@ function OpticApp({ ctx }) {
           firstParty,
           setAge18: v => setConsent('age', v),
           setFirstParty: v => setConsent('self', v),
-          foundAccounts,
           candidates: possibleProfiles,
           answered,
           answerProfile,
@@ -3861,7 +3809,7 @@ function OpticApp({ ctx }) {
           { className: 'ox-status', role: 'status' },
           h('div', { className: 'ox-grow' }, isRunning ? h(Progress, { value: progress }) : null, h('span', null, statusText)),
           h('div', { className: 'ox-opt' }, activeLensMeta.label),
-          h('div', { className: 'ox-opt' }, currentReport ? (currentReport.phase === 'local' ? 'Offline only' : 'Offline + web') : 'No readout'),
+          h('div', { className: 'ox-opt' }, currentReport ? (stayedOffline(currentReport) ? 'Offline only' : 'Offline + web') : 'No readout'),
           lastWhen ? h('div', { className: 'ox-opt' }, lastWhen) : null,
           currentReport ? h('div', null, `${activeFixItems.length} open · ${completedFixItems.length} done`) : null
         )

@@ -65,6 +65,11 @@ PROFILE_URLS = {
     "codeberg": "https://codeberg.org/{h}",
 }
 
+_LABELS = {
+    "github": "GitHub", "x": "X", "hackernews": "Hacker News", "linkedin": "LinkedIn", "youtube": "YouTube",
+    "gitlab": "GitLab", "tiktok": "TikTok", "devto": "DEV", "pypi": "PyPI", "huggingface": "Hugging Face", "npm": "npm",
+}
+
 _HANDLE_OK = re.compile(r"^[A-Za-z0-9_.@-]{1,80}$")
 _LOCK = threading.RLock()
 
@@ -72,6 +77,11 @@ _LOCK = threading.RLock()
 def norm_platform(p: str) -> str:
     low = (p or "").strip().lower()
     return PLATFORM_ALIASES.get(low, low)
+
+
+def platform_label(p: str) -> str:
+    n = norm_platform(p)
+    return _LABELS.get(n) or n.capitalize()
 
 
 def norm_handle(platform: str, handle: str) -> str:
@@ -99,7 +109,23 @@ def _path():
 
 
 def _empty() -> Dict[str, Any]:
-    return {"version": 1, "accounts": [], "websites": [], "updatedAt": None}
+    return {"version": 2, "accounts": [], "websites": [], "websiteCandidates": [], "updatedAt": None}
+
+
+def _migrate(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Version 1 confirmed accounts and websites it found by itself. Keep only what the user said yes to."""
+    data.setdefault("websites", [])
+    data.setdefault("websiteCandidates", [])
+    if data.get("version") == 2:
+        return data
+    for a in data["accounts"]:
+        if a.get("status") == CONFIRMED and a.get("source") != "you":
+            a["status"] = CANDIDATE
+    for w in [w for w in data["websites"] if w.get("source") != "you"]:
+        data["websites"].remove(w)
+        data["websiteCandidates"].append({**w, "status": CANDIDATE, "reason": "Found in an earlier check."})
+    data["version"] = 2
+    return data
 
 
 def load() -> Dict[str, Any]:
@@ -110,8 +136,7 @@ def load() -> Dict[str, Any]:
         data = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
             return _empty()
-        data.setdefault("websites", [])
-        return data
+        return _migrate(data)
     except (OSError, ValueError):
         return _empty()
 
@@ -155,35 +180,84 @@ def upsert_account(platform: str, handle: str, *, status: str, source: str, reas
     return cur
 
 
-def add_website(url: str, *, source: str = "you", data: Optional[Dict[str, Any]] = None) -> Optional[str]:
+def _clean_website(url: str) -> Optional[str]:
     u = (url or "").strip()
     if not u:
         return None
     if not u.startswith(("http://", "https://")):
         u = "https://" + u
-    if not re.match(r"^https?://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(/[^\s]*)?$", u):
+    return u if re.match(r"^https?://[A-Za-z0-9.-]+\.[A-Za-z]{2,}(/[^\s]*)?$", u) else None
+
+
+def website_key(url: str) -> str:
+    """The same site however it was written: scheme, ``www.``, case and trailing slash don't matter."""
+    host, _, path = re.sub(r"^https?://", "", (url or "").strip(), flags=re.I).partition("/")
+    return (re.sub(r"^www\.", "", host.lower()) + "/" + path).rstrip("/")
+
+
+def add_website(url: str, *, source: str = "you", data: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Save a website as the user's. Only the user (source="you") can undo their own "not mine"."""
+    u = _clean_website(url)
+    if not u:
         return None
+    key = website_key(u)
     own = data is None
     with _LOCK:
         d = load() if own else data
-        if not any(w["url"].rstrip("/") == u.rstrip("/") for w in d["websites"]):
+        if source != "you" and any(website_key(w["url"]) == key and w["status"] == REJECTED for w in d["websiteCandidates"]):
+            return None
+        d["websiteCandidates"] = [w for w in d["websiteCandidates"] if website_key(w["url"]) != key]
+        cur = next((w for w in d["websites"] if website_key(w["url"]) == key), None)
+        if cur is None:
             d["websites"].append({"url": u, "source": source, "addedAt": _now()})
+        elif source == "you":
+            cur["source"] = "you"
+        if own:
+            _save(d)
+    return u
+
+
+def suggest_website(url: str, *, source: str, reason: str = "", data: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Remember a website as a question. Never changes one the user already answered."""
+    u = _clean_website(url)
+    if not u:
+        return None
+    key = website_key(u)
+    own = data is None
+    with _LOCK:
+        d = load() if own else data
+        if not any(website_key(w["url"]) == key for w in d["websites"] + d["websiteCandidates"]):
+            d["websiteCandidates"].append({"url": u, "status": CANDIDATE, "source": source, "reason": reason, "addedAt": _now()})
         if own:
             _save(d)
     return u
 
 
 def remove_website(url: str) -> bool:
+    """The user says this site isn't theirs. Remembered, so finding it again in a file doesn't bring it back."""
+    u = _clean_website(url)
+    if not u:
+        return False
+    key = website_key(u)
     with _LOCK:
         d = load()
         before = len(d["websites"])
-        d["websites"] = [w for w in d["websites"] if w["url"].rstrip("/") != url.strip().rstrip("/")]
+        d["websites"] = [w for w in d["websites"] if website_key(w["url"]) != key]
+        d["websiteCandidates"] = [w for w in d["websiteCandidates"] if website_key(w["url"]) != key]
+        d["websiteCandidates"].append({"url": u, "status": REJECTED, "source": "you",
+                                       "reason": "You said this isn't yours.", "addedAt": _now()})
         _save(d)
         return len(d["websites"]) < before
 
 
 def decide(platform: str, handle: str, *, mine: bool) -> Optional[Dict[str, Any]]:
-    """The user's answer to 'is this you?'."""
+    """The user's answer to 'is this you?'. For a website, platform is "website" and handle is its address."""
+    if norm_platform(platform) == "website":
+        u = _clean_website(handle)
+        if not u:
+            return None
+        add_website(u) if mine else remove_website(u)
+        return {"platform": "website", "handle": u, "status": CONFIRMED if mine else REJECTED}
     return upsert_account(platform, handle, status=CONFIRMED if mine else REJECTED, source="you",
                           reason="You confirmed this is you." if mine else "You said this isn't you.", force=True)
 
@@ -193,7 +267,9 @@ def merge_discovered(entries: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     with _LOCK:
         d = load()
         for e in entries:
-            if e.get("website"):
+            if e.get("website") and e.get("status") == CANDIDATE:
+                suggest_website(e["website"], source=e.get("source", "discovered"), reason=e.get("reason", ""), data=d)
+            elif e.get("website"):
                 add_website(e["website"], source=e.get("source", "discovered"), data=d)
             else:
                 upsert_account(e.get("platform", ""), e.get("handle", ""), status=e.get("status", CANDIDATE),
@@ -203,6 +279,42 @@ def merge_discovered(entries: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
 
 def accounts(status: Optional[str] = None) -> List[Dict[str, Any]]:
     return [a for a in load()["accounts"] if status is None or a["status"] == status]
+
+
+def open_questions(found: Dict[str, Any], data: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Every account and website the user hasn't answered yet, likeliest theirs first.
+
+    ``found`` is the harvester's ``identity``. Finding something in the user's own files is
+    never a yes: only the user's answer lets Optic look it up online.
+    """
+    d = load() if data is None else data
+    seen = {(a["platform"], a["handle"].lower()) for a in d["accounts"] if a["status"] != CANDIDATE}
+    seen |= {("website", website_key(w["url"])) for w in d["websites"]}
+    seen |= {("website", website_key(w["url"])) for w in d["websiteCandidates"] if w["status"] != CANDIDATE}
+    out: List[Dict[str, Any]] = []
+
+    def ask(platform: str, handle: str, source: str, reason: str) -> None:
+        p = norm_platform(platform)
+        site = p == "website"
+        h = _clean_website(handle) if site else norm_handle(p, handle)
+        key = (p, website_key(h) if site else h.lower()) if h else None
+        if key is None or key in seen:
+            return
+        seen.add(key)
+        out.append({"platform": p, "handle": h, "target": h if site else f"@{h}", "source": source, "reason": reason,
+                    "url": h if site else profile_url(p, h) or ""})
+
+    for h in found.get("handles") or []:
+        ask(h["platform"], h["handle"], h.get("source", "local"), h.get("reason", ""))
+    for u in found.get("websites") or []:
+        ask("website", u, "local", "Written in your Hermes USER.md.")
+    for h in (found.get("candidateHandles") or []) + [a for a in d["accounts"] if a["status"] == CANDIDATE]:
+        ask(h["platform"], h["handle"], h.get("source", "local"), h.get("reason", ""))
+    for u in found.get("candidateWebsites") or []:
+        ask("website", u, "local", "Mentioned in your files; could be someone else's.")
+    for w in d["websiteCandidates"]:
+        ask("website", w["url"], w.get("source", "local"), w.get("reason", ""))
+    return out
 
 
 def websites() -> List[str]:

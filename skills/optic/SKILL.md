@@ -10,8 +10,9 @@ description: >-
 Use when the user asks how they come across online, what a recruiter or investor would find, whether anything public could hurt them, or what a stranger could learn about them.
 
 1. Confirm once, in one sentence, that they're 18+ and asking about themselves. Never run Optic on anyone else.
-2. Call `optic_audit` with `age_18_affirmed=true, first_party_consent=true`. Don't ask for handles or files first; Optic finds the user's accounts itself. Pass `lenses` only if they asked about one audience.
+2. Call `optic_audit` with `age_18_affirmed=true, first_party_consent=true`. Don't ask for handles or files first; Optic finds likely accounts itself. It looks up only the ones the user has confirmed, so a first check usually reads local files only. Pass `lenses` only if they asked about one audience.
    - Only pass `emails` if the user offers them. Only set `check_breaches` if they agree to send that address to a public breach index.
+   - Only set `wider_search` if they ask to look for accounts they may have forgotten. It tries their username on other sites.
    - `offline=true` if they want nothing to leave this computer.
 3. Reply with, for the audience they care about (default: recruiter):
    - the `headline`, word for word;
@@ -20,7 +21,7 @@ Use when the user asks how they come across online, what a recruiter or investor
    - one line from `working`;
    - anything in `unchecked`, so they know what wasn't covered.
    Keep it short. Offer the other audiences in one line.
-4. If `isThisYou` has entries, ask "Are these yours?" and record each answer with `optic_profile` (`confirm` or `reject`). Optic remembers and only checks confirmed accounts.
+4. If `isThisYou` has entries, ask "Are these yours?" and record each answer with `optic_profile` (`confirm` or `reject`; for a website, `platform="website"` and the address as `handle`). Never answer for them or confirm on your own judgement: a yes sends that name to a public site. After a yes, run `optic_audit` again. If `nothingLookedUp` is true, say so and ask these questions first.
 5. `optic_report` shows the latest readout again; `optic_forget` deletes everything, and only after the user confirms.
 
 Never: predict visa outcomes, tell anyone to leave an account off a form, give legal advice, or suggest mass-deleting posts.
