@@ -4,7 +4,7 @@ Reads allowed local context within the same scope as Hermes Agent — strictly
 read-only, strictly first-party, and hard-blocked from secrets/credentials/DMs:
 
 1. Hermes Agent memory & user profile (`$HERMES_HOME/memories/USER.md`,
-   `MEMORY.md`, `SOUL.md`) -> infers real name, handles, projects, goals,
+   `MEMORY.md`) -> infers real name, handles, projects, goals,
    and per-lens intended signals with zero manual typing.
 2. Non-secret developer identity (`git config`, `~/.config/gh/hosts.yml`
    username ONLY — never tokens, local git repo remotes + README excerpts).
@@ -15,6 +15,8 @@ read-only, strictly first-party, and hard-blocked from secrets/credentials/DMs:
 
 from __future__ import annotations
 
+import csv
+import io
 import os
 import re
 import subprocess
@@ -277,7 +279,10 @@ def _harvest_git_and_gh() -> Dict[str, Any]:
 
 
 def _harvest_hermes_memory() -> Dict[str, Any]:
-    """Read Hermes Agent's own USER.md / MEMORY.md / SOUL.md (non-secret identity context)."""
+    """Read Hermes Agent's own USER.md / MEMORY.md (non-secret identity context).
+
+    Not SOUL.md: it describes the assistant ("You are Hermes Agent, built by Nous Research"), not the user.
+    """
     hermes_home = current().home
     mem_dir = hermes_home / "memories"
     files_read: List[str] = []
@@ -286,14 +291,14 @@ def _harvest_hermes_memory() -> Dict[str, Any]:
     other_handles: List[Dict[str, str]] = []
     own_text = other_text = ""
 
-    for candidate in (mem_dir / "USER.md", mem_dir / "MEMORY.md", hermes_home / "SOUL.md"):
+    for candidate in (mem_dir / "USER.md", mem_dir / "MEMORY.md"):
         try:
             if candidate.is_file() and candidate.stat().st_size > 0:
                 txt = candidate.read_text(encoding="utf-8", errors="replace").strip()
                 if txt:
                     files_read.append(str(candidate))
                     combined_chunks.append(txt[:5000])
-                    # USER.md describes you; MEMORY.md / SOUL.md can mention other people.
+                    # USER.md describes you; MEMORY.md can mention other people.
                     (own_handles if candidate.name == "USER.md" else other_handles).extend(_prof.handles_from_text(txt[:5000]))
                     if candidate.name == "USER.md":
                         own_text = txt[:5000]
@@ -415,6 +420,42 @@ def _authored_share(repo: Path, email: str) -> float:
     return (sum(1 for l in lines if l == email) / len(lines)) if lines else 0.0
 
 
+_LINKEDIN_TABLES = {  # file: (what, where, start, end)
+    "positions.csv": ("title", "company name", "started on", "finished on"),
+    "education.csv": ("degree name", "school name", "start date", "end date"),
+}
+
+
+def _linkedin_table_lines(name: str, raw: bytes) -> List[str]:
+    """LinkedIn keeps dates in their own columns and leaves the end empty for a current job. Write each row
+    the way a resume does ("Engineer at Acme   Mar 2022 - Present"), so the two can be compared."""
+    what, where, start, end = _LINKEDIN_TABLES[name]
+    lines: List[str] = []
+    for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig", errors="replace"))):
+        cell = {str(k or "").strip().lower(): " ".join(v.split()) for k, v in row.items() if isinstance(v, str)}
+        if cell.get(where) and cell.get(start):
+            label = " at ".join(x for x in (cell.get(what), cell[where]) if x)
+            lines.append(f"{label}   {cell[start]} - {cell.get(end) or 'Present'}")
+    return lines[:100]
+
+
+def _linkedin_export_text(path: Path) -> str:
+    """Jobs and schools from a LinkedIn data export: the ZIP, or one of its tables once unzipped."""
+    lines: List[str] = []
+    try:
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as zf:
+                for info in zf.infolist():
+                    name = info.filename.rsplit("/", 1)[-1].lower()
+                    if name in _LINKEDIN_TABLES and info.file_size <= 2 * 1024 * 1024:
+                        lines += _linkedin_table_lines(name, zf.read(info))
+        elif path.stat().st_size <= 2 * 1024 * 1024:
+            lines = _linkedin_table_lines(path.name.lower(), path.read_bytes())
+    except (OSError, ValueError, RuntimeError, csv.Error, zipfile.BadZipFile):  # damaged or password-protected
+        return ""
+    return "\n".join(lines)
+
+
 def _harvest_allowed_documents(roots: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Find first-party resumes, LinkedIn exports, and social archives across allowed roots."""
     resumes: List[Dict[str, Any]] = []
@@ -447,6 +488,11 @@ def _harvest_allowed_documents(roots: List[Dict[str, Any]]) -> Dict[str, Any]:
                         "path": resolved,
                         "sizeMb": round(p.stat().st_size / (1024 * 1024), 2),
                     })
+                if ext == ".zip" and resolved in seen_paths or low in _LINKEDIN_TABLES:
+                    text = _linkedin_export_text(p)
+                    if text:
+                        seen_paths.add(resolved)
+                        linkedin_docs.append({"name": p.name, "path": resolved, "chars": len(text), "text": text})
                 elif ext in (".txt", ".md", ".pdf", ".docx"):
                     if any(h in low for h in _LINKEDIN_HINTS):
                         text = read_allowed_document(p)

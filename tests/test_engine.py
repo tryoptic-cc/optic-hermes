@@ -8,8 +8,10 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import re
 import socket
 import subprocess
+import os
 import sys
 import time
 from pathlib import Path
@@ -202,6 +204,42 @@ def test_each_date_mismatch_is_reported_once(resume, linkedin, expected):
     assert [f.props["excerpt"] for f in g.of_type("Finding") if f.props["kind"] == "mismatch"] == expected
 
 
+@pytest.mark.parametrize("unzipped", [False, True])
+def test_linkedin_export_dates_are_compared_with_the_resume(person, tmp_path, unzipped):
+    """LinkedIn keeps dates in their own columns, with no end date for a current job."""
+    import zipfile
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    (folder / "resume.txt").write_text("Mona Octavia\nStaff Software Engineer at Acme Cloud   Jan 2022 - Present\n"
+                                       "Senior Engineer at Globex Systems   Mar 2018 - Dec 2021\n")
+    tables = {"Positions.csv": "Company Name,Title,Description,Location,Started On,Finished On\n"
+                               "Acme Cloud,Staff Software Engineer,,,Mar 2022,\nGlobex Systems,Senior Engineer,,,Mar 2018,Dec 2021\n",
+              "Education.csv": "School Name,Start Date,End Date,Notes,Degree Name,Activities\nState University,2014,2018,,BSc,\n"}
+    if unzipped:
+        (folder / "Positions.csv").write_text(tables["Positions.csv"])
+    else:
+        with zipfile.ZipFile(folder / "Basic_LinkedInDataExport.zip", "w") as z:
+            for name, text in tables.items():
+                z.writestr(name, text)
+        (folder / "linkedin_broken.zip").write_bytes(b"not a zip")
+    roots = [{"label": "x", "path": str(folder), "kind": "docs", "enabled": True}]
+    found = mod("harvester")._harvest_allowed_documents(roots)
+    assert len(found["linkedinDocs"]) == 1
+    text = found["linkedinDocs"][0]["text"]
+    assert "Staff Software Engineer at Acme Cloud   Mar 2022 - Present" in text
+    assert unzipped or "BSc at State University   2014 - 2018" in text
+    g = mod("ontology").build_local_graph(lens="career", intended_signal="", self_name=None, identity={}, repos=[], snippets=[],
+                                          documents={"Resume": found["resumes"][0]["text"], "LinkedIn export": text})
+    assert [f.props["excerpt"] for f in g.of_type("Finding") if f.props["kind"] == "mismatch"] == ["Jan 2022–Present vs Mar 2022–Present"]
+
+
+def test_hermes_own_description_is_not_read_as_yours(person):
+    """Hermes writes a SOUL.md about itself for everyone. It made every user look strong in AI agents and research."""
+    (person / "hermes" / "SOUL.md").write_text("You are Hermes Agent, built by Nous Research.\n")
+    mem = mod("harvester")._harvest_hermes_memory()
+    assert "Nous Research" not in mem["rawText"] and not any(p.endswith("SOUL.md") for p in mem["filesRead"])
+
+
 def test_second_run_needs_no_input_and_respects_not_me(person):
     run(wider_search=True)
     idn = mod("identity")
@@ -256,6 +294,23 @@ def test_guard_drops_invented_facts_and_accusations():
     assert st.guard_read("Your email is mona@x.com.", facts) == "" or "mona@x.com" not in st.guard_read("Your email is mona@x.com.", facts)
 
 
+def test_guard_drops_a_mismatch_pinned_on_the_wrong_thing():
+    """Seen from the real model: it moved the Acme Cloud mismatch onto Globex, where the dates agree."""
+    st = mod("steering")
+    facts = ("Good: Your resume and LinkedIn agree on a role (Globex Systems).\n"
+             "Problem: Your resume and LinkedIn export disagree on when you started at Acme Cloud.")
+    wrong = "Your resume and LinkedIn show discrepancies in the start date of your tenure at Globex Systems."
+    right = "Your resume and LinkedIn show discrepancies in your start date at Acme Cloud."
+    praise = "Your role at Globex Systems is backed up in two places."
+    assert st.guard_read(wrong, facts) == ""
+    assert st.guard_read(right, facts) == right
+    assert st.guard_read(praise, facts) == praise
+    clean = "Good: Your resume and LinkedIn agree on a role (Globex Systems).\nNo problems found in what was checked."
+    assert st.guard_read("There seem to be inconsistencies in your timeline.", clean) == ""
+    assert st.guard_read("I see no inconsistencies in your timeline.", clean) != ""
+    assert st.guard_read("Based solely on the provided information, " + right, facts) == right
+
+
 def test_first_impressions_attach_to_reports(person, monkeypatch):
     st = mod("steering")
     monkeypatch.setattr(st, "steering_status", lambda model_id=None: {"available": True})
@@ -269,6 +324,27 @@ def test_first_impressions_attach_to_reports(person, monkeypatch):
     assert rep["readout"]["audienceRead"]["skeptical"] == "Your dates need a look."
     md = mod("analyzer").render_markdown_dossier(rep)
     assert "On a skeptical day" in md
+
+
+def test_draft_check_gives_a_model_time_to_load(person, monkeypatch):
+    """From cold the model needs minutes. Stopping it sooner means every retry starts cold and none succeeds."""
+    st, runner = mod("steering"), mod("backend.runner")
+    run(lenses=["career"])
+    asked = {}
+
+    def request(payload, *, model_id=None, timeout=300.0):
+        asked["timeout"] = timeout
+        return {"ok": True, "reads": {"career": {"generous": "I see real Rust work.", "skeptical": ""}}}
+
+    monkeypatch.setattr(st, "steering_status", lambda model_id=None: {"available": True})
+    monkeypatch.setattr(st, "resolve_steering_python", lambda: "python")
+    monkeypatch.setattr(st._POOL, "request", request)
+    res = runner.simulate_what_if({"lens": "career", "intended_signal": "Rust builder", "draft_text": "I ship Rust."})
+    assert asked["timeout"] >= 180
+    assert res["audienceRead"]["generous"] == "I see real Rust work."
+    window = (PLUGIN_DIR / "desktop" / "plugin.js").read_text(encoding="utf-8")
+    waits = [int(m) for m in re.findall(r"timeoutMs: (\d+)", window)]
+    assert waits and min(waits) / 1000 > asked["timeout"]  # the window outwaits the model
 
 
 def test_fact_sheet_has_no_sensitive_data(person):
@@ -350,6 +426,39 @@ def test_steering_resolves_cached_model_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
     # Even when default is 1.5B, offline fallback picks the cached 0.5B model cleanly
     assert st.resolve_cached_model("Qwen/Qwen2.5-1.5B-Instruct") == "Qwen/Qwen2.5-0.5B-Instruct"
+
+
+def test_model_setup_can_use_the_python_hermes_runs_on(monkeypatch):
+    """Hermes needs Python 3.14, so on many computers that is the only one there is."""
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda name: name if name == sys.executable else None)
+    assert mod("steering")._find_base_python() == sys.executable
+
+
+def test_installed_model_is_found_without_loading_it(tmp_path, monkeypatch):
+    """Loading PyTorch can take over 30 seconds after a restart, and Optic then said the model wasn't installed."""
+    st = mod("steering")
+    monkeypatch.setattr(st, "_DEPS_CACHE", {})
+    monkeypatch.setattr(st, "_clean_worker_env", lambda: {**os.environ, "PYTHONPATH": str(tmp_path)})
+    assert not st._python_has_steering_deps(sys.executable)
+    for name in ("torch", "transformers"):
+        (tmp_path / f"{name}.py").write_text("raise SystemExit('loaded')")
+    assert not st._python_has_steering_deps(sys.executable)  # asked a moment ago
+    monkeypatch.setattr(st, "_RECHECK_MISSING_S", 0)
+    assert st._python_has_steering_deps(sys.executable)  # installed while Hermes was open
+
+
+def test_a_model_still_starting_is_stopped_at_the_time_limit(tmp_path, monkeypatch):
+    st = mod("steering")
+    worker = tmp_path / "worker.py"
+    worker.write_text("import time; time.sleep(60)")
+    monkeypatch.setattr(st, "_WORKER_SCRIPT", worker)
+    monkeypatch.setattr(st, "resolve_steering_python", lambda: sys.executable)
+    monkeypatch.setattr(st, "get_optic_data_dir", lambda: tmp_path)
+    started, real = [], st.subprocess.Popen
+    monkeypatch.setattr(st.subprocess, "Popen", lambda *a, **k: started.append(real(*a, **k)) or started[-1])
+    assert "longer than" in st._WorkerPool().request({}, model_id="x/y", timeout=1)["error"]
+    assert started[0].wait(10) is not None
 
 
 def test_desktop_plugin_uses_v05_tool_names():

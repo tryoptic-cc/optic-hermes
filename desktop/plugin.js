@@ -2054,6 +2054,8 @@ function OpticApp({ ctx }) {
   const [simSignalByLens, setSimSignalByLens] = useState({})
   const [simDraftByLens, setSimDraftByLens] = useState({})
   const [simRunning, setSimRunning] = useState(false)
+  const [simReading, setSimReading] = useState('') // the reader whose model impressions are being written
+  const simTurn = useRef(0)
   const [simResultByLens, setSimResultByLens] = useState({})
 
   const [activeJobId, setActiveJobId] = useState(null)
@@ -2376,6 +2378,8 @@ function OpticApp({ ctx }) {
 
   async function handleRunSimulation() {
     if (!rest || !currentReport || simRunning) return
+    const turn = (simTurn.current += 1) // a slow answer about an older draft must not replace this one
+    setSimReading('')
     setSimRunning(true)
     const draftSignal =
       simSignalByLens[activeLensId] !== undefined ? simSignalByLens[activeLensId] : currentReport.intendedSignal || ''
@@ -2383,24 +2387,28 @@ function OpticApp({ ctx }) {
     const resolvedKeys = Object.values(resolutions)
       .filter(r => r && (r.status === 'fixed' || r.status === 'ignored'))
       .flatMap(r => [r.key, r.title].filter(Boolean))
+    const lens = activeLensId
+    const body = { lens, region, base_scan_id: currentReport.scanId, intended_signal: draftSignal, draft_text: draftText, resolved_keys: resolvedKeys }
+    const show = res => res?.simulatedReport && setSimResultByLens(prev => ({ ...prev, [lens]: { ...res, forDraft: draftText, forGoal: draftSignal } }))
     try {
-      const res = await rest('/simulate', {
-        method: 'POST',
-        body: {
-          lens: activeLensId,
-          region,
-          base_scan_id: currentReport.scanId,
-          intended_signal: draftSignal,
-          draft_text: draftText,
-          resolved_keys: resolvedKeys,
-          use_steering: true
-        }
-      })
-      if (res?.simulatedReport) setSimResultByLens(prev => ({ ...prev, [activeLensId]: { ...res, forDraft: draftText, forGoal: draftSignal } }))
+      show(await rest('/simulate', { method: 'POST', body: { ...body, use_steering: false } }))
     } catch (e) {
       setErrorMsg(e?.message || String(e))
-    } finally {
       setSimRunning(false)
+      return
+    }
+    setSimRunning(false)
+    if (!steering?.available) return
+    // The result above is complete. The local model can need a minute to load, longer than Hermes lets a request
+    // wait by default, so its impressions are added when they arrive and left out if they don't.
+    setSimReading(lens)
+    try {
+      const res = await rest('/simulate', { method: 'POST', body: { ...body, use_steering: true }, timeoutMs: 250000 }) // just over the model's own limit
+      if (simTurn.current === turn) show(res)
+    } catch {
+      /* the first result stands */
+    } finally {
+      if (simTurn.current === turn) setSimReading('')
     }
   }
 
@@ -2611,7 +2619,7 @@ function OpticApp({ ctx }) {
         if (f.why) out.push(`   ${f.why}`)
         if (f.how) out.push(`   Next step: ${f.how}`)
       })
-    } else out.push(completedFixItems.length ? `All ${plural(completedFixItems.length, 'item')} done.` : 'Nothing urgent.')
+    } else out.push(completedFixItems.length ? 'Everything on your list is done.' : 'Nothing urgent.')
     const section = (title, lines) => {
       if (lines.length) out.push('', `## ${title}`, ...lines)
     }
@@ -2902,7 +2910,13 @@ function OpticApp({ ctx }) {
                       h(Btn, { small: true, onClick: () => copyToClipboard('hermes optic setup', 'setup command') }, 'Copy command')
                     )
                   ]
-                : h('p', null, 'No first impressions in this check. Run it again to get them.')
+                : h(
+                    'p',
+                    null,
+                    (ro.fixFirst || []).length || (ro.working || []).length
+                      ? 'No first impressions in this check. Run it again to get them.'
+                      : 'There wasn’t enough here to form an impression. Add a resume, a LinkedIn export or an account, then run it again.'
+                  )
             ),
         h(
           'section',
@@ -2915,7 +2929,7 @@ function OpticApp({ ctx }) {
                 h('div', { key: 'a' }, fixActions(first, true))
               ]
             : [
-                h('h2', { key: 't' }, completedFixItems.length ? `All ${plural(completedFixItems.length, 'item')} done` : 'Nothing urgent to fix'),
+                h('h2', { key: 't' }, completedFixItems.length ? 'Everything on your list is done' : 'Nothing urgent to fix'),
                 h('p', { key: 'p' }, completedFixItems.length ? 'Run the check again to see how you look now.' : 'Optic found nothing that needs attention.')
               ]
         )
@@ -3002,6 +3016,7 @@ function OpticApp({ ctx }) {
               { title: 'Result' },
               stale ? h(Alert, { kind: 'warn' }, 'You’ve changed the draft or goal since this result. Check it again.') : null,
               h('p', { className: 'ox-lede' }, check.headline),
+              simReading === activeLensId ? h('p', { className: 'ox-dim' }, 'Writing first impressions on this computer. The first time can take a minute.') : null,
               reads && (reads.generous || reads.skeptical) ? h('div', { className: 'ox-answer' }, h(Reads, { reads, level: 'h3' })) : null,
               (check.checks || []).length
                 ? h(

@@ -266,3 +266,34 @@ def test_an_updated_window_backend_replaces_the_old_copy(person, monkeypatch):
         old = sys.modules["_optic_window.backend.api"]
         _window([s])
         assert sys.modules["_optic_window.backend.api"] is not old
+
+
+def test_window_backend_loads_while_hermes_is_still_importing():
+    """Hermes loads this file as other threads import modules. Losing that race left the window dead until a restart."""
+    import threading
+    import types
+    done = threading.Event()
+
+    def keep_importing():
+        n = 0
+        while not done.is_set():
+            n += 1
+            sys.modules[f"_busy_{n % 5000}"] = types.ModuleType("busy")
+            if n % 5000 == 0:
+                for i in range(5000):
+                    sys.modules.pop(f"_busy_{i}", None)
+
+    busy = threading.Thread(target=keep_importing, daemon=True)
+    pause = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    busy.start()
+    try:
+        for _ in range(40):
+            spec = importlib.util.spec_from_file_location("window_under_load", PLUGIN_DIR / "dashboard" / "plugin_api.py")
+            spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    finally:
+        done.set()
+        busy.join(10)
+        sys.setswitchinterval(pause)
+        for name in [n for n in list(sys.modules) if n.startswith("_busy_")]:
+            del sys.modules[name]

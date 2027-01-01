@@ -33,17 +33,42 @@ def hermes(request, tmp_path):
     (profile / "config.yaml").write_text(f"plugins:\n  enabled: [optic]\n  isolation: {request.param}\n")
     env = {k: v for k, v in os.environ.items() if k not in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME")}
     env.update(HERMES_HOME=str(profile), HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData"),
-               PYTHONUTF8="1", NO_COLOR="1", OPTIC_STEERING_ALLOW_GLOBAL_VENV="0")
+               PYTHONUTF8="1", NO_COLOR="1", OPTIC_STEERING_ALLOW_GLOBAL_VENV="0",
+               HERMES_DISABLE_LAZY_INSTALLS="1")  # or it goes on installing its default plugins after the test
 
     def command(*args):
         return [HERMES, *args], {"env": env, "cwd": str(home)}
 
-    return command, profile
+    yield command, profile
+    _stop_everything_started_for(profile)
+
+
+def _stop_everything_started_for(profile):
+    """Hermes leaves a gateway running in the background. Stop only what uses this throwaway folder."""
+    import psutil  # comes with Hermes
+    left = []
+    for p in psutil.process_iter():
+        try:
+            if p.pid != os.getpid() and Path(p.environ().get("HERMES_HOME") or os.sep) == profile:  # conftest sets it here too
+                left.append(p)
+                p.kill()
+        except (psutil.Error, OSError):
+            continue
+    psutil.wait_procs(left, timeout=10)
 
 
 def _run(command, *args):
     argv, kw = command(*args)
     return subprocess.run(argv, **kw, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+
+def test_installs_without_a_security_warning(tmp_path):
+    """Hermes scans a plugin before installing it, and one serious finding makes it warn people off."""
+    scan = pytest.importorskip("hermes_cli.plugins_install_scan")
+    clone = tmp_path / "optic"
+    shutil.copytree(PLUGIN_DIR, clone, ignore=shutil.ignore_patterns(".git", ".venv", "venv", "__pycache__", "node_modules", ".pytest_cache"))
+    result = scan.scan_plugin(clone)
+    assert result.verdict == "safe", [(f.severity, f.file, f.line) for f in result.findings if f.severity in ("high", "critical")]
 
 
 def test_commands(hermes):

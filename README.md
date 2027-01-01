@@ -54,7 +54,7 @@ The Hermes Desktop window (sidebar → Optic) does the same with buttons. It has
 
 ## What happens during an audit
 
-1. **Read locally, offline.** Your Hermes `USER.md`, git identity, local repos, resume, LinkedIn export and any social media archive ZIP. While it reads, any network call from Optic's Python code, including threads it starts, raises an error. The only programs it may start are `git` and `gitleaks`, with git's network transports switched off. The rest of Hermes stays online.
+1. **Read locally, offline.** Your Hermes `USER.md` and `MEMORY.md`, git identity, local repos, resume, LinkedIn export (the ZIP works as it is) and any social media archive ZIP. While it reads, any network call from Optic's Python code, including threads it starts, raises an error. The only programs it may start are `git` and `gitleaks`, with git's network transports switched off. The rest of Hermes stays online.
 2. **Clear working copies.** Raw documents are held in memory and dropped. Any working file is encrypted with a one-time key, and that key is destroyed. A signed receipt records it. Optic doesn't claim to overwrite anything, because modern drives don't guarantee that. Your own files are never touched. Step 3 refuses to start without the receipt.
 3. **Check what's public.** Only your confirmed accounts and website, on free, key-less sources. Confirmed means you said yes or typed it in yourself. Accounts Optic finds in your files, your GitHub CLI login or on your own pages are questions, and aren't looked up until you answer. So a first check in chat reads only your files, then asks:
 
@@ -90,6 +90,12 @@ hermes plugins install https://github.com/tryoptic-cc/optic-hermes
 hermes plugins enable optic
 hermes optic setup                             # optional: on-device first impressions (~4 GB download, one time)
 ```
+
+**In Hermes Desktop, turn the window on once.** Hermes keeps a plugin's window off until you say so: open **Hermes Market** (**Capabilities** in the older layout), choose **Installed**, and switch **Optic** on. It then appears in the sidebar. Chat and the commands work without this.
+
+After you update Optic, run `hermes gateway restart`. Hermes keeps a background process with the old version even when its window is closed.
+
+To remove Optic, choose **More > Erase saved data** in its window first, then run `hermes plugins remove optic` and `hermes gateway restart`. If you set up the on-device model, its files stay behind. Delete `plugin-data/optic` in your Hermes folder, and `models--Qwen--Qwen2.5-1.5B-Instruct` in `~/.cache/huggingface/hub` if no other program uses that model.
 
 Settings: `default_region` (`india`, `us`, `global`) tunes slang so harmless banter isn't flagged. `steering_model` picks the on-device model. `Qwen/Qwen2.5-0.5B-Instruct` fits in less memory, but its reads are noticeably worse.
 

@@ -101,7 +101,7 @@ def scan_git_repo_secrets(repo_path: str, *, platform: str = "Local Git Repo", p
     """Scan local git commit history offline with the `gitleaks` CLI (MIT) when installed.
 
     Skips test fixtures/mock directories and well-known RFC/AWS example placeholders so
-    unit-test files (e.g. AKIAIOSFODNN7EXAMPLE in tests/) do not trigger false positives.
+    keys that vendors publish as samples do not trigger false positives in unit tests.
     Also skips public datasets and generic-rule hits in vendored trees (``_is_vendored_noise``).
     """
     import shutil

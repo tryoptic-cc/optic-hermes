@@ -23,8 +23,9 @@ def _load(name: str) -> Any:
 
 
 # Hermes imports this file again after an update, so drop the copy of the old version.
-for _name in [n for n in sys.modules if n == _COPY or n.startswith(_COPY + ".")]:
-    del sys.modules[_name]
+# list() first: other threads are often still importing, and looping over sys.modules itself would then fail.
+for _name in [n for n in list(sys.modules) if n == _COPY or n.startswith(_COPY + ".")]:
+    sys.modules.pop(_name, None)
 _package = ModuleType(_COPY)
 _package.__path__ = [str(Path(__file__).resolve().parent.parent)]
 sys.modules[_COPY] = _package
@@ -38,7 +39,7 @@ class _Backend:
             try:
                 return _host.from_services(window.services)
             except RuntimeError as exc:
-                raise HTTPException(409, "Optic is turned off in this Hermes profile. Turn it on under Capabilities, Plugins.") from exc
+                raise HTTPException(409, "Optic is turned off in this Hermes profile. Turn it on in Hermes Market (Capabilities in the older layout).") from exc
 
         async def use(host: Any = Depends(lent)) -> None:
             _host.use(host)  # async, so the route handler that runs next still sees it

@@ -29,12 +29,12 @@ Existing files (small hooks only; no renames and no reformatting):
 - `detectors.py` — gitleaks / detect-secrets / optional GLiNER; separate wording for keys in local files and in public text
 - `scrubber.py` — card numbers and optional Presidio
 - `host.py` — the only place that reads what Hermes lends Optic (folders, settings, AI model). Nothing else may import Hermes except `__init__.py` and `cli.py`, through `hermes_sdk`
-- `harvester.py` — pypdf / python-docx before the stdlib fallback
+- `harvester.py` — pypdf / python-docx before the stdlib fallback; reads a LinkedIn export (ZIP or CSV); does not read `SOUL.md`, which describes the assistant
 - `identity.py` — profile URLs for the extra username sites
 - `sources.py` — username search, headers, mf2, crt.sh, lookalikes, HIBP
 - `readout.py` — known-for line and remediation section
 - `backend/runner.py` — calls `integrations.enrich`, accepts `hibp_password`, and returns `draftCheck` from `/simulate`
-- `steering.py` — optional local backends
+- `steering.py` — optional local backends; drops model sentences that report a mismatch the facts don't
 - `audit.py` — those fields in the compact tool result
 - `cli.py` — `hermes optic setup` and `run` open the terminal scene
 - `desktop/plugin.js` — the window, in the look of tryoptic.cc (Results, Test a draft, Map, Privacy and setup), with its font embedded at the end of the file

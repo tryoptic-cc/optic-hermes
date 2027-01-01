@@ -24,9 +24,10 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from contextvars import copy_context
 from pathlib import Path
-from typing import Any, Deque, Dict, Iterable, List, Optional
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
 
 from . import detectors as det
 from .host import current
@@ -127,7 +128,8 @@ def build_footprint_prompt_text(
     return scrub_sensitive_keep_public("\n".join(lines))[:2600]
 
 
-_DEPS_CACHE: Dict[str, bool] = {}
+_DEPS_CACHE: Dict[str, Tuple[bool, float]] = {}  # python -> (has them, when it was checked)
+_RECHECK_MISSING_S = 20.0  # a "no" is asked again, so a model installed while Hermes is open gets noticed
 # Without this, each model process opens a console window over Hermes Desktop on Windows.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -158,11 +160,13 @@ def _clean_worker_env() -> Dict[str, str]:
 def _python_has_steering_deps(py_exe: str) -> bool:
     if not py_exe or not Path(py_exe).is_file():
         return False
-    if py_exe in _DEPS_CACHE:
-        return _DEPS_CACHE[py_exe]
+    ok, checked = _DEPS_CACHE.get(py_exe, (False, None))
+    if ok or (checked is not None and time.monotonic() - checked < _RECHECK_MISSING_S):
+        return ok
     try:
+        # Look for the packages without importing them: the first PyTorch import after a restart can take over half a minute.
         proc = subprocess.run(
-            [py_exe, "-c", "import torch, transformers"],
+            [py_exe, "-c", "import sys; from importlib.util import find_spec as f; sys.exit(not (f('torch') and f('transformers')))"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=15,
@@ -173,7 +177,7 @@ def _python_has_steering_deps(py_exe: str) -> bool:
         ok = proc.returncode == 0
     except Exception:
         ok = False
-    _DEPS_CACHE[py_exe] = ok
+    _DEPS_CACHE[py_exe] = (ok, time.monotonic())
     return ok
 
 
@@ -288,6 +292,7 @@ class _WorkerPool:
             creationflags=_NO_WINDOW,
             env=env,
         )
+        self._proc = proc  # known from the start, so a time limit reached while it loads can stop it
         self._start_stderr_drain(proc)
         assert proc.stdout is not None
         ready_line = proc.stdout.readline()
@@ -297,7 +302,6 @@ class _WorkerPool:
             proc.kill()
             raise RuntimeError(f"Steering worker exited during startup: {err}")
         info = json.loads(ready_line)
-        self._proc = proc
         self._model_id = model_id
         self._py_exe = py_exe
         self._info = info
@@ -493,6 +497,23 @@ _ALWAYS_OK = {
 _BAD = re.compile(r"\b(?:hack\w*|criminal|crime\w*|fraud\w*|illegal|scam\w*|terroris\w*|drug\w*|suspicious of you|"
                   r"they|their|them|he|she|his|her|this (?:user|person|individual)|the (?:user|person|individual))\b", re.I)
 
+_CLASH = re.compile(r"\b(?:discrepan\w*|inconsisten\w*|mismatch\w*|disagree\w*|conflict\w*|contradict\w*|"
+                    r"(?:don't|doesn't|do not|does not) (?:match|agree|line up|align))\b", re.I)
+_NO_CLASH = re.compile(r"\b(?:no|without|any) (?:\w+ ){0,2}(?:discrepan|inconsisten|mismatch|disagree|conflict|contradict)", re.I)
+
+
+def _clash_is_wrong(sent: str, facts: str) -> bool:
+    """True when a sentence reports a mismatch the facts don't: none was found, or it is pinned on something that agrees."""
+    if not _CLASH.search(sent) or _NO_CLASH.search(sent):
+        return False
+    lines = (facts or "").splitlines()
+    problems = " ".join(ln for ln in lines if ln.startswith("Problem:")).lower()
+    if not problems:
+        return "No problems found in what was checked." in lines
+    fine = " ".join(ln for ln in lines if ln.startswith("Good:") and not ln.startswith("Good: Drafted")).lower()
+    names = {w.lower() for w in re.findall(r"\b[A-Z][A-Za-z0-9+#-]*", sent)} - _ALWAYS_OK
+    return any(re.search(rf"\b{re.escape(n)}\b", fine) and not re.search(rf"\b{re.escape(n)}\b", problems) for n in names)
+
 
 def guard_read(text: str, facts: str, *, max_sentences: int = 2) -> str:
     """Keep only sentences whose names and numbers appear in the facts.
@@ -503,12 +524,14 @@ def guard_read(text: str, facts: str, *, max_sentences: int = 2) -> str:
     """
     fact_low = (facts or "").lower()
     kept: List[str] = []
-    text = re.sub(r"(?i)\b(?:based (?:solely |only )?on (?:the )?(?:information|facts|details) (?:provided|given|above)|"
+    text = re.sub(r"(?i)\b(?:based (?:solely |only )?on (?:the )?(?:(?:information|facts|details) (?:provided|given|above)|"
+                  r"(?:provided|given|above) (?:information|facts|details))|"
                   r"based on what i(?:'ve| have) (?:observed|seen|read)(?: (?:from|in|on) [^,]{1,60})?|"
                   r"from (?:the )?(?:information|facts) (?:provided|given)|after (?:a )?(?:quick )?(?:30[- ]second )?(?:look|review)),\s*", "", text or "")
     for sent in _SENT_SPLIT.split(re.sub(r"\s+", " ", (text or "").replace("`", "")).strip()):
         sent = sent.strip()
-        if len(sent) < 12 or _BAD.search(sent) or "@" in sent and _EMAIL_RX.search(sent) or _PHONE_RX.search(sent):
+        if len(sent) < 12 or _BAD.search(sent) or "@" in sent and _EMAIL_RX.search(sent) or _PHONE_RX.search(sent) \
+                or _clash_is_wrong(sent, facts):
             continue
         words = re.findall(r"[A-Za-z][A-Za-z0-9.+#'-]*|\d[\d,.]*", sent)
         ok = True
@@ -593,15 +616,17 @@ def audience_reads(sheet: str, lenses: Iterable[str], *, model_id: Optional[str]
 # ── one-time setup: private Python env + model download (the only time Optic downloads a model) ──
 def _find_base_python() -> Optional[str]:
     import shutil
-    tries = [[name] for name in ("python3.12", "python3.13", "python3.11", "python3")]
+    tries = [[name] for name in ("python3.12", "python3.13", "python3.11", "python3.14", "python3")]
     if os.name == "nt":  # python.org installs are found through the py launcher, not as python3.12
-        tries = [["py", f"-3.{minor}"] for minor in (12, 13, 11, 10)] + [["python"]] + tries
+        tries = [["py", f"-3.{minor}"] for minor in (12, 13, 11, 14, 10)] + [["python"]] + tries
+    # Hermes' own Python comes last, so setup still works when the computer has no other one.
+    tries.append([sys.executable])
     for name, *flags in tries:
         exe = shutil.which(name)
         if not exe:
             continue
         try:
-            v = subprocess.run([exe, *flags, "-c", "import sys;print(sys.executable if (3, 10) <= sys.version_info[:2] <= (3, 13) else '')"],
+            v = subprocess.run([exe, *flags, "-c", "import ensurepip, sys, venv;print(sys.executable if (3, 10) <= sys.version_info[:2] <= (3, 14) else '')"],
                                capture_output=True, text=True, encoding="utf-8", timeout=10, env=_clean_worker_env(),
                                creationflags=_NO_WINDOW)
             if v.returncode == 0 and v.stdout.strip():
@@ -619,7 +644,7 @@ def setup_local_model(model_id: Optional[str] = None, *, log=print) -> Dict[str,
         base = _find_base_python()
         if not base:
             how = {"win32": "winget install Python.Python.3.12", "darwin": "brew install python@3.12"}.get(sys.platform)
-            return {"ok": False, "error": "Need Python 3.10–3.13 to set up the local model"
+            return {"ok": False, "error": "Need Python 3.10–3.14 to set up the local model"
                                           + (f" (e.g. `{how}`)." if how else ". Install it with your package manager.")}
         venv = get_optic_data_dir() / "steering-venv"
         log(f"Creating a private Python environment at {venv} …")
